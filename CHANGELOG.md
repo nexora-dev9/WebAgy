@@ -2,6 +2,11 @@
 
 [简体中文](CHANGELOG.zh-CN.md) · [Project home](README.md)
 
+## 1.0.4 — Wider workspace window
+
+- Open the workspace at about 1580 × 1210 pixels on a 2560 × 1440 display. At other resolutions the width and height scale together, and the window fits within the current display's work area.
+- Verify the compiled window's default bounds on 720p, 1080p, 1440p, 4K, and portrait display sizes, including taskbar offsets and secondary displays.
+
 ## 1.0.3 — Workspace window and Windows sign-in
 
 - Open the workspace at about 1460 × 1220 pixels on a 2560 × 1440 display. The window scales to the selected display and fits its usable desktop area.

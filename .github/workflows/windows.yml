@@ -35,6 +35,8 @@ jobs:
       - name: Compile and package
         run: |
           .\Build.ps1
+          powershell.exe -NoProfile -File .\tests\window-size.ps1
+          if ($LASTEXITCODE) { throw 'Desktop window sizing tests failed.' }
           New-Item -ItemType Directory -Path '.local\bin' -Force | Out-Null
           Copy-Item -LiteralPath (Get-Command node.exe).Source -Destination '.local\bin\node.exe'
           .\Pack.ps1

@@ -90,7 +90,7 @@ internal static class WebAgy
 
         private static Rectangle DefaultBounds(Rectangle display, Rectangle area)
         {
-            const int referenceWidth = 1460, referenceHeight = 1220;
+            const int referenceWidth = 1580, referenceHeight = 1210;
             var displayScale = Math.Min(display.Width / 2560.0, display.Height / 1440.0);
             var availableScale = Math.Min((double)area.Width / referenceWidth, (double)area.Height / referenceHeight);
             var scale = Math.Min(displayScale, availableScale);
