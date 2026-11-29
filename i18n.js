@@ -15,7 +15,7 @@ export const dictionary = {
   fileAutoStartHelp:['打开工作台时，恢复当前文件夹和已保存权限。切换文件夹或读写模式仍会立即暂停；关闭此项可保持手动启用。','Opening WebAgy restores the selected folder and saved permissions. Changing folder or access mode still pauses immediately. Turn this off to enable access manually.'],
   startupPreferences:['启动与恢复','Startup and restore'],
   startOnLogin:['登录 Windows 时启动 WebAgy','Start WebAgy when I sign in to Windows'],
-  startOnLoginHelp:['登录后在系统托盘运行，并按下方选项恢复隧道和文件工具。','Starts in the system tray and follows the tunnel and file access settings below.'],
+  startOnLoginHelp:['登录后直接打开工作区，并按下方选项恢复隧道和文件工具。','Opens the workspace after sign-in and follows the tunnel and file access settings below.'],
   startOnLoginUnavailable:['此选项需要 WebAgy 桌面启动器。','This option requires the WebAgy desktop launcher.'],
   tunnelAutoStart:['打开时自动连接隧道','Connect the tunnel when opened'],
   tunnelAutoStartHelp:['使用已保存的连接设置。手动断开只影响本次运行。','Uses your saved connection settings. Disconnecting applies to the current run only.'],

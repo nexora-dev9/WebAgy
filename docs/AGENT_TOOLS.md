@@ -26,7 +26,7 @@ Open the gear button or bottom-left **Preferences**:
 - **Allow AI to move and delete files** controls move_path/delete_path.
 - **Allow AI to run workspace commands** controls run_command.
 
-The last two also require enabled **Read and edit** access. Clean installs do not grant these automatically. Enabling startup restoration does not immediately unpause the current session; open WebAgy from the desktop/tray or use Enable file access. Stopping the tunnel also turns off tunnel autostart; re-enable it if desired.
+The last two also require enabled **Read and edit** access. Clean installs do not grant these automatically. Enabling startup restoration does not immediately unpause the current session. Open WebAgy from the desktop or tray, or use **Enable file access**. Manage automatic tunnel connection in Preferences.
 
 **Command permission is current-user Windows shell access.** Only its starting cwd is checked. Commands can access other folders, networks and programs; this is not an OS sandbox and does not elevate privileges. Use an isolated account/container/VM for strict isolation. Pausing, switching folders, revoking commands or stopping the service terminates active commands and their descendants. stdout/stderr each retain about 16 KiB with a head/tail truncation marker. Timeout exits with 124; cancellation with 130. Nonzero exits return an MCP error alongside the detailed JSON result.
 

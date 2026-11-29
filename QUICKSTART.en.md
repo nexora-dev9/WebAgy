@@ -18,6 +18,6 @@ For initial setup, save your own ngrok development domain and token in Connectio
 
 “HTTPS online” is connection state; “Tool activity” requires an actual successful remote tool call. A handshake or a code block is not proof of file access.
 
-Closing the panel leaves the service in the tray. Use the power button or Stop service and quit to stop it. Reload the panel after an update.
+When Windows sign-in startup is enabled, the workspace opens at its default size after sign-in. Closing the window leaves WebAgy in the tray, and reopening returns to the default size. Use the power button or **Stop service and quit** to stop the service before upgrading.
 
 TUN depends on your network and is not a universal requirement. Routing rules determine which traffic uses a proxy. WebAgy does not change network settings. See the full guide for installation, boundaries and troubleshooting.

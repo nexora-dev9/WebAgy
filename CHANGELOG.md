@@ -2,6 +2,11 @@
 
 [简体中文](CHANGELOG.zh-CN.md) · [Project home](README.md)
 
+## 1.0.3 — Workspace window and Windows sign-in
+
+- Open the workspace at about 1460 × 1220 pixels on a 2560 × 1440 display. The window scales to the selected display and fits its usable desktop area.
+- When Windows sign-in startup is enabled, show the workspace directly. Closing the window keeps WebAgy in the system tray. Reopening returns to the default window size.
+
 ## 1.0.2 — Workspace connection controls and reliability
 
 - Start, cancel or disconnect the saved tunnel from Workspace. The desktop opens at a 12.5:9 width-to-height ratio when the display can fit it, using the existing default width.
