@@ -1,4 +1,6 @@
-# 注册式 Google Connected App：关闭逐次写入确认
+# 注册式 Google Connected App 确认设置
+
+[English](CONNECTED_APPS_PLATFORM.md) · [项目首页](../README.zh-CN.md)
 
 WebAgy 目前的普通自定义 MCP 接入方式，仍会由 Gemini 对每次写入要求人工确认。要配置免逐次确认，必须走 Google Connected Apps Platform 的注册式应用流程；这不是在原有自定义应用设置里打开 Always allow。
 

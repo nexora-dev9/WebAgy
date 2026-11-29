@@ -4,8 +4,10 @@ import { randomUUID } from 'node:crypto';
 import { readFile, assertTextWrite } from './file-reader.mjs';
 import { runCommand, searchWorkspace, managePath } from './workspace-agent.mjs';
 import { listSkillSummaries, loadAlwaysOnRules, readSkill } from './skills.mjs';
+import { denied, WebAgyError } from './errors.mjs';
 
 const MAX_BYTES = 2 * 1024 * 1024;
+const pathKey = value => process.platform === 'win32' ? path.resolve(value).toLowerCase() : path.resolve(value);
 function containsPath(root, target) {
   const relative = path.relative(root, target);
   return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
@@ -19,7 +21,7 @@ export class WorkspaceFiles {
   }
   configure(update) {
     this.cancelCommands();
-    const previousRoots = new Set(this.config.roots || []);
+    const previousRoots = new Set((this.config.roots || []).map(pathKey));
     const next = { ...this.config, ...update, enabled: false, workspaceId: randomUUID() };
     next.root = fs.realpathSync(next.root);
     if (!fs.statSync(next.root).isDirectory()) throw new Error('请选择现有文件夹。');
@@ -33,19 +35,23 @@ export class WorkspaceFiles {
         if (!fs.statSync(actual).isDirectory()) throw new Error('请选择现有文件夹。');
         return actual;
       } catch (error) {
-        if (error.code === 'ENOENT' && previousRoots.has(root)) return path.resolve(root);
+        if (error.code === 'ENOENT' && previousRoots.has(pathKey(root))) return path.resolve(root);
         if (error.code === 'ENOENT') throw new Error('所选文件夹不存在或无法访问。');
         throw error;
       }
-    }))].filter(root => path.relative(next.root, root) !== '');
-    const allowedRoots = new Set([next.root, ...next.roots]);
+    }))].filter(root => pathKey(root) !== pathKey(next.root));
+    const rootsByKey = new Map(next.roots.map(root => [pathKey(root), root]));
+    next.roots = [...rootsByKey.values()];
+    rootsByKey.set(pathKey(next.root), next.root);
     const rawReadOnly = next.readOnlyRoots ?? [];
     if (!Array.isArray(rawReadOnly) || rawReadOnly.some(root => typeof root !== 'string' || !path.isAbsolute(root))) {
       throw new Error('只读目录列表格式无效。');
     }
     next.readOnlyRoots = [...new Set(rawReadOnly.map(root => {
-      try { return fs.realpathSync(root); } catch { return path.resolve(root); }
-    }))].filter(root => root && allowedRoots.has(root));
+      let actual;
+      try { actual = fs.realpathSync(root); } catch { actual = root; }
+      return rootsByKey.get(pathKey(actual));
+    }).filter(Boolean))];
     if (!['read', 'edit'].includes(next.access)) throw new Error('权限设置无效。');
     this.config = next;
     this.save(next);
@@ -57,9 +63,13 @@ export class WorkspaceFiles {
     return locked.some(root => containsPath(root, target));
   }
   assertWritablePath(target, includeDescendants = false) {
+    if (this.config.access !== 'edit') throw denied('READ_ONLY', '当前为只读模式，写入已被服务端拒绝。');
+    this.assertRootWritable(target, includeDescendants);
+  }
+  assertRootWritable(target, includeDescendants = false) {
     const locks = Array.isArray(this.config.readOnlyRoots) ? this.config.readOnlyRoots : [];
-    if (this.isReadOnlyPath(target) || (includeDescendants && locks.some(root => containsPath(target, root)))) {
-      throw new Error('该操作涉及只读目录，修改已被服务端拒绝。');
+    if (locks.some(root => containsPath(root, target) || (includeDescendants && containsPath(target, root)))) {
+      throw denied('READ_ONLY_ROOT', '该操作涉及只读目录，修改已被服务端拒绝。');
     }
   }
   info() {
@@ -67,19 +77,19 @@ export class WorkspaceFiles {
     const additional = this.config.roots || [];
     const allRoots = [root, ...additional];
     const readOnlyRoots = Array.isArray(this.config.readOnlyRoots) ? this.config.readOnlyRoots : [];
-    const unavailableRoots = additional.filter(folder => !fs.existsSync(folder));
+    const rootPermissions = allRoots.map((folder, index) => ({
+      path: folder,
+      primary: index === 0,
+      available: fs.existsSync(folder),
+      access: this.isReadOnlyPath(folder) ? 'read' : 'edit'
+    }));
     return {
       workspace: root,
       additional_roots: additional,
       roots: allRoots,
-      unavailable_roots: unavailableRoots,
+      unavailable_roots: rootPermissions.slice(1).filter(folder => !folder.available).map(folder => folder.path),
       read_only_roots: readOnlyRoots,
-      root_permissions: allRoots.map((folder, index) => ({
-        path: folder,
-        primary: index === 0,
-        available: fs.existsSync(folder),
-        access: this.isReadOnlyPath(folder) ? 'read' : 'edit'
-      })),
+      root_permissions: rootPermissions,
       workspace_id: workspaceId,
       access,
       enabled,
@@ -88,29 +98,29 @@ export class WorkspaceFiles {
     };
   }
   check(id, write = false) {
-    if (!this.config.enabled) throw new Error('工作区已暂停，请在本地工作台启用。');
-    if (id !== this.config.workspaceId) throw new Error('工作区已切换或权限已变化，请重新查询 workspace_info。');
-    if (write && this.config.access !== 'edit') throw new Error('当前为只读模式，写入已被服务端拒绝。');
+    if (!this.config.enabled) throw denied('WORKSPACE_PAUSED', '工作区已暂停，请在本地工作台启用。');
+    if (id !== this.config.workspaceId) throw denied('STALE_WORKSPACE_ID', '工作区已切换或权限已变化，请重新查询 workspace_info。');
+    if (write && this.config.access !== 'edit') throw denied('READ_ONLY', '当前为只读模式，写入已被服务端拒绝。');
   }
   scope(relative = '.') {
-    if (typeof relative !== 'string' || !relative || relative.includes('\0')) throw new Error('路径无效。');
+    if (typeof relative !== 'string' || !relative || relative.includes('\0')) throw denied('INVALID_PATH', '路径无效。');
     const absolute = path.isAbsolute(relative);
-    if (!absolute && relative.includes(':')) throw new Error('相对路径不允许冒号或绝对路径。');
+    if (!absolute && relative.includes(':')) throw denied('INVALID_PATH', '相对路径不允许冒号或绝对路径。');
     const roots = [this.config.root, ...(this.config.roots || [])];
     const target = absolute ? path.resolve(relative) : path.resolve(this.config.root, relative);
     const root = absolute ? roots.filter(folder => containsPath(folder, target)).sort((a, b) => b.length - a.length)[0] : this.config.root;
-    if (!root) throw new Error('路径不在已授权文件夹中。');
+    if (!root) throw denied('PATH_OUTSIDE_WORKSPACE', '路径不在已授权文件夹中。');
     const segments = (absolute ? relative.slice(path.parse(relative).root.length) : relative).split(/[\\/]/);
     for (const segment of segments) {
       if (segment === '..' || segment.includes(':') || (segment !== '.' && segment !== '' && (/[. ]$/.test(segment) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i.test(segment)))) {
-        throw new Error('路径包含不允许的父目录、设备名或别名。');
+        throw denied('INVALID_PATH', '路径包含不允许的父目录、设备名或别名。');
       }
     }
-    if (!fs.existsSync(root)) throw new Error('该授权目录当前不可访问（可能未挂载或已被移动）。');
+    if (!fs.existsSync(root)) throw denied('WORKSPACE_UNAVAILABLE', '该授权目录当前不可访问（可能未挂载或已被移动）。');
     const rootStat = fs.lstatSync(root);
-    if (!rootStat.isDirectory() || rootStat.isSymbolicLink() || path.relative(root, fs.realpathSync(root)) !== '') throw new Error('所选工作区目录已被替换，请重新选择文件夹。');
+    if (!rootStat.isDirectory() || rootStat.isSymbolicLink() || path.relative(root, fs.realpathSync(root)) !== '') throw denied('WORKSPACE_UNAVAILABLE', '所选工作区目录已被替换，请重新选择文件夹。');
     const within = path.relative(root, target);
-    if (within.startsWith('..' + path.sep) || within === '..' || path.isAbsolute(within)) throw new Error('路径超出工作区。');
+    if (within.startsWith('..' + path.sep) || within === '..' || path.isAbsolute(within)) throw denied('PATH_OUTSIDE_WORKSPACE', '路径超出工作区。');
     return { root, target, within };
   }
   resolve(relative = '.', missing = false) {
@@ -121,9 +131,9 @@ export class WorkspaceFiles {
       let stat;
       try { stat = fs.lstatSync(current); }
       catch (error) { if (missing && error.code === 'ENOENT') continue; throw error; }
-      if (stat.isSymbolicLink() || (stat.isFile() && stat.nlink > 1)) throw new Error('不允许通过符号链接、目录联接点或硬链接访问文件。');
+      if (stat.isSymbolicLink() || (stat.isFile() && stat.nlink > 1)) throw denied('LINK_BLOCKED', '不允许通过符号链接、目录联接点或硬链接访问文件。');
       const realRelative = path.relative(root, fs.realpathSync(current));
-      if (realRelative === '..' || realRelative.startsWith('..' + path.sep) || path.isAbsolute(realRelative)) throw new Error('实际路径超出工作区。');
+      if (realRelative === '..' || realRelative.startsWith('..' + path.sep) || path.isAbsolute(realRelative)) throw denied('PATH_OUTSIDE_WORKSPACE', '实际路径超出工作区。');
     }
     return target;
   }
@@ -182,14 +192,15 @@ export class WorkspaceFiles {
       for (const edit of edits) {
         const normalized = content.replace(/\r\n/g, '\n'), old = edit.old_text.replace(/\r\n/g, '\n');
         const index = normalized.indexOf(old);
-        if (index < 0 || normalized.indexOf(old, index + 1) >= 0) throw new Error('待替换文本必须恰好匹配一次，请先读取文件。');
-        let raw = 0, position = 0, start = 0;
-        while (position < index + old.length) {
-          if (position === index) start = raw;
-          if (content[raw] === '\r' && content[raw + 1] === '\n') raw++;
-          raw++; position++;
+        if (index < 0 || normalized.indexOf(old, index + 1) >= 0) throw new WebAgyError('EDIT_MATCH_REQUIRED', '待替换文本必须恰好匹配一次，请先读取文件。');
+        let start = index, end = index + old.length;
+        if (content !== normalized) {
+          for (let crlf = content.indexOf('\r\n'); crlf >= 0 && crlf < end; crlf = content.indexOf('\r\n', crlf + 2)) {
+            if (crlf < start) start++;
+            end++;
+          }
         }
-        content = content.slice(0, start) + edit.new_text.replace(/\r\n/g, '\n').replace(/\n/g, eol) + content.slice(raw);
+        content = content.slice(0, start) + edit.new_text.replace(/\r\n/g, '\n').replace(/\n/g, eol) + content.slice(end);
       }
       editsApplied = edits.length;
     }

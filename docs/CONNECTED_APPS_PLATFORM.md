@@ -1,4 +1,6 @@
-# Registered Google Connected App: Disable Per-Write Confirmation
+# Registered Google Connected App confirmation settings
+
+[简体中文](CONNECTED_APPS_PLATFORM.zh-CN.md) · [Project home](../README.md)
 
 The manually added custom MCP route in Gemini still asks for confirmation on each write. To configure confirmation without a per-call prompt, register WebAgy through Google's Connected Apps Platform. This is a separate route; it is not an Always allow switch for an existing custom app.
 

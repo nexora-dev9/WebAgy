@@ -1,4 +1,6 @@
-# 读取文档 大文件与图片
+# 读取文档、大文件与图片
+
+[English](READING.md) · [项目首页](../README.zh-CN.md)
 
 WebAgy 的 [12 项工作区工具](AGENT_TOOLS.zh-CN.md)包括文档与二进制读取、检索、整理、命令和本地 Skills。Word 可以直接读取，文件夹授权、只读权限和暂停开关依然生效。
 

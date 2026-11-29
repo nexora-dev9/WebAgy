@@ -2,12 +2,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { WorkspaceFiles } from './workspace-files.mjs';
 import { Tunnel, protectSecret, unprotectSecret } from './tunnel.mjs';
 import { createOAuthAccessToken, verifyOAuthAccessToken } from './oauth.mjs';
 import { SnapshotStore } from './snapshots.mjs';
+import { ActivityHistory, reportHistoryError } from './history.mjs';
+import { WebAgyError } from './errors.mjs';
 import { listSkillSummaries, loadAlwaysOnRules, validateSkillDirs } from './skills.mjs';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
@@ -17,6 +19,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 
 const base = path.dirname(fileURLToPath(import.meta.url));
+const { version } = JSON.parse(fs.readFileSync(path.join(base, 'package.json'), 'utf8'));
 const stateRoot = process.env.GEMINI_WORKSPACE_STATE || path.join(base, '.local', 'state');
 fs.mkdirSync(stateRoot, { recursive: true });
 const configPath = path.join(stateRoot, 'config.json');
@@ -40,11 +43,25 @@ save({ ...config, language: config.language === 'zh-CN' ? 'zh-CN' : 'en',
 files.config = config;
 const port = Number(process.env.GEMINI_WORKSPACE_PORT || 3008);
 const origin = `http://127.0.0.1:${port}`;
+const loginStartupAvailable = process.platform === 'win32' && port === 3008 &&
+  !process.env.GEMINI_WORKSPACE_STATE && fs.existsSync(path.join(base, 'WebAgy.exe'));
+let startOnLogin = false;
+function windowsLoginStartup(action) {
+  const powershell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe');
+  const result = execFileSync(powershell, ['-NoProfile', '-NonInteractive', '-File', path.join(base, 'Login-Startup.ps1'), '-Action', action], {
+    encoding: 'utf8', windowsHide: true, timeout: 5000, stdio: ['ignore', 'pipe', 'pipe']
+  }).trim();
+  if (result !== 'enabled' && result !== 'disabled') throw new Error('Invalid Windows startup status.');
+  return result === 'enabled';
+}
+if (loginStartupAvailable) {
+  try { startOnLogin = windowsLoginStartup('Status'); } catch { /* Windows may block startup entries by policy. */ }
+}
 const csrf = crypto.randomBytes(32).toString('hex');
-const historyPath = path.join(stateRoot, 'history.json');
-let history = [];
-try { if (fs.existsSync(historyPath)) history = JSON.parse(fs.readFileSync(historyPath, 'utf8')).slice(-100); } catch { history = []; }
-const record = item => { history.push(item); if (history.length > 100) history.shift(); fs.writeFileSync(historyPath, JSON.stringify(history)); };
+const history = new ActivityHistory(path.join(stateRoot, 'history.json'));
+const record = item => history.record(item);
+const errorCode = error => error instanceof WebAgyError ? error.code : error.code === 'ENOENT' ? 'FILE_NOT_FOUND' : 'OPERATION_FAILED';
+const sendApiError = (res, error) => res.status(400).json({ error: error.message, code: errorCode(error) });
 const traffic = { since: new Date().toISOString(), requests: 0, responseBytes: 0, lastRequestAt: null, lastClient: null, lastToolAt: null, protocol: [] };
 const update = value => {
   if (value.enabled === false || value.allowCommands === false) files.cancelCommands();
@@ -55,7 +72,8 @@ const app = express();
 app.disable('x-powered-by');
 app.use(express.json({ limit: '3mb' }));
 app.use(express.urlencoded({ extended: false, limit: '8kb' }));
-const activePublicBase = () => tunnel.currentPublicBase() || config.publicBase || '';
+const activePublicBase = () => tunnel.currentPublicBase();
+const oauthPublicBase = () => tunnel.isQuickTunnel() ? '' : activePublicBase();
 const publicHost = () => {
   try { const value = activePublicBase(); return value ? new URL(value).host : ''; } catch { return ''; }
 };
@@ -68,19 +86,23 @@ app.use((req, res, next) => {
   const host = req.get('host');
   if (publicHost() && host === publicHost() &&
       ((req.method === 'GET' && publicInfoPaths.has(req.path)) || (req.method === 'POST' && publicPostPaths.has(req.path)))) return next();
-  if (host !== `127.0.0.1:${port}` || req.get('x-forwarded-for') || req.get('cf-connecting-ip') ||
+  if (host !== `127.0.0.1:${port}` || ['x-forwarded-for', 'x-forwarded-host', 'forwarded', 'cf-connecting-ip', 'cf-ray'].some(header => req.get(header)) ||
       (req.get('origin') && req.get('origin') !== origin) || req.get('sec-fetch-site') === 'cross-site') return res.sendStatus(403);
-  if (req.method !== 'GET' && req.get('x-workspace-csrf') !== csrf) return res.sendStatus(403);
+  if (req.method !== 'GET' && !secureEqual(req.get('x-workspace-csrf'), csrf)) return res.sendStatus(403);
   next();
 });
-app.get('/healthz', (_req, res) => res.json({ app: 'webagy', version: '1.0.0', language: config.language, ready: true, pid: process.pid }));
+app.get('/healthz', (_req, res) => res.json({ app: 'webagy', version, language: config.language, ready: true, pid: process.pid }));
 app.get('/.well-known/google-connected-apps', (req, res) => {
   const tokens = Array.isArray(config.connectedAppVerificationTokens) ? config.connectedAppVerificationTokens : [];
-  if (!publicHost() || req.get('host') !== publicHost() || !tokens.length) return res.sendStatus(404);
+  if (!oauthIssuer(req) || !tokens.length) return res.sendStatus(404);
   res.set('Cache-Control', 'no-store').json({ verification_tokens: tokens });
 });
-const publicMcpUrl = () => { const value = activePublicBase(); return value ? `${value}/mcp` : ''; };
+const publicMcpUrl = () => { const value = oauthPublicBase(); return value ? `${value}/mcp` : ''; };
 const legacyPublicMcpUrl = () => { const value = activePublicBase(); return value ? `${value}/mcp/${config.key}` : ''; };
+function oauthIssuer(req) {
+  const value = oauthPublicBase();
+  return value && req.get('host') === publicHost() ? value : '';
+}
 function secureEqual(left, right) {
   if (typeof left !== 'string' || typeof right !== 'string') return false;
   const a = Buffer.from(left), b = Buffer.from(right);
@@ -97,34 +119,38 @@ function getOAuthClientCredentials(req) {
   }
   return { clientId: req.body?.client_id, clientSecret: req.body?.client_secret };
 }
-function hasValidOAuthBearer(req) {
+function hasValidOAuthBearer(req, issuer) {
   const token = (req.get('authorization') || '').match(/^Bearer\s+(.+)$/i)?.[1];
-  if (!token || !oauthClientSecret || !config.oauthClientId || !config.publicBase) return false;
+  if (!token || !oauthClientSecret || !config.oauthClientId) return false;
   return verifyOAuthAccessToken({
     token, clientId: config.oauthClientId, clientSecret: oauthClientSecret,
-    issuer: config.publicBase, resource: publicMcpUrl()
+    issuer, resource: `${issuer}/mcp`
   });
 }
 app.get('/.well-known/oauth-authorization-server', (req, res) => {
-  if (!publicHost() || req.get('host') !== publicHost()) return res.sendStatus(404);
+  const issuer = oauthIssuer(req);
+  if (!issuer) return res.sendStatus(404);
   res.json({
-    issuer: config.publicBase,
-    token_endpoint: `${config.publicBase}/oauth/token`,
+    issuer,
+    token_endpoint: `${issuer}/oauth/token`,
     grant_types_supported: ['client_credentials'],
     token_endpoint_auth_methods_supported: ['client_secret_basic', 'client_secret_post'],
     scopes_supported: ['mcp']
   });
 });
 app.get('/.well-known/oauth-protected-resource', (req, res) => {
-  if (!publicHost() || req.get('host') !== publicHost()) return res.sendStatus(404);
+  const issuer = oauthIssuer(req);
+  if (!issuer) return res.sendStatus(404);
   res.json({
     resource: publicMcpUrl(),
-    authorization_servers: [config.publicBase],
+    authorization_servers: [issuer],
     bearer_methods_supported: ['header'],
     scopes_supported: ['mcp']
   });
 });
 app.post('/oauth/token', (req, res) => {
+  const issuer = oauthIssuer(req);
+  if (!issuer) return res.sendStatus(404);
   if (req.body?.grant_type !== 'client_credentials') return res.status(400).json({ error: 'unsupported_grant_type' });
   if (!oauthClientSecret || !config.oauthClientId) return res.status(503).json({ error: 'oauth_not_configured' });
   const { clientId, clientSecret } = getOAuthClientCredentials(req);
@@ -135,7 +161,7 @@ app.post('/oauth/token', (req, res) => {
   if (requestedScopes.some(scope => scope !== 'mcp')) return res.status(400).json({ error: 'invalid_scope' });
   const accessToken = createOAuthAccessToken({
     clientId: config.oauthClientId, clientSecret: oauthClientSecret,
-    issuer: config.publicBase, resource: publicMcpUrl()
+    issuer, resource: `${issuer}/mcp`
   });
   res.set({ 'Cache-Control': 'no-store', Pragma: 'no-cache' });
   res.json({ access_token: accessToken, token_type: 'Bearer', expires_in: 3600, scope: 'mcp' });
@@ -154,22 +180,34 @@ app.get('/app.js', (_req, res) => res.sendFile(path.join(base, 'app.js')));
 app.get('/i18n.js', (_req, res) => res.sendFile(path.join(base, 'i18n.js')));
 app.get('/style.css', (_req, res) => res.sendFile(path.join(base, 'style.css')));
 app.get('/app-icon.svg', (_req, res) => res.type('image/svg+xml').set('Cache-Control', 'public, max-age=86400').sendFile(path.join(base, 'app-icon.svg')));
-app.get('/api/state', (_req, res) => res.json({ ...files.info(), version: '1.0.0', language: config.language, fileAutoStart: config.fileAutoStart, publicBase: config.publicBase,
+let dashboardSkills, dashboardSnapshots;
+function dashboardMetadata() {
+  const now = Date.now(), expires = now + 15000;
+  if (dashboardSkills?.config !== config || now >= dashboardSkills.expires) {
+    dashboardSkills = { config, expires, skills: listSkillSummaries(config), rulesCount: loadAlwaysOnRules(config).length };
+  }
+  if (dashboardSnapshots?.revision !== snapshots.revision || now >= dashboardSnapshots.expires) {
+    dashboardSnapshots = { revision: snapshots.revision, expires, ids: snapshots.list().map(item => item.id) };
+  }
+  return { skills: dashboardSkills.skills, rulesCount: dashboardSkills.rulesCount, snapshotIds: dashboardSnapshots.ids };
+}
+app.get('/api/state', (_req, res) => res.json({ ...files.info(), version, language: config.language, fileAutoStart: config.fileAutoStart, publicBase: config.publicBase,
+  loginStartupAvailable, startOnLogin,
+  caseInsensitivePaths: process.platform === 'win32',
   activePublicBase: activePublicBase(),
   enableSkills: config.enableSkills !== false,
   enableGlobalSkills: config.enableGlobalSkills !== false,
   enableRules: config.enableRules !== false,
   skillDirs: config.skillDirs || [],
-  skills: listSkillSummaries(config),
-  rulesCount: loadAlwaysOnRules(config).length,
-  snapshotIds: snapshots.list().map(item => item.id),
+  ...dashboardMetadata(),
   connectedAppVerificationConfigured: Array.isArray(config.connectedAppVerificationTokens) && config.connectedAppVerificationTokens.length > 0,
   oauthCredentialsConfigured: !!(config.oauthClientId && config.oauthClientSecretEncrypted && oauthClientSecret),
   oauthRequired: config.oauthRequired === true,
+  oauthAvailable: Boolean(oauthPublicBase()),
   oauthClientId: config.oauthClientId || '',
-  oauthTokenEndpoint: activePublicBase() ? `${activePublicBase()}/oauth/token` : '',
+  oauthTokenEndpoint: oauthPublicBase() ? `${oauthPublicBase()}/oauth/token` : '',
   csrf, localMcp: `${origin}/mcp/${config.key}`,
-  registeredMcp: publicMcpUrl(), publicMcp: legacyPublicMcpUrl(), history, tunnel: tunnel.info(), traffic }));
+  registeredMcp: publicMcpUrl(), publicMcp: legacyPublicMcpUrl(), history: history.items, tunnel: tunnel.info(), traffic }));
 app.post('/api/preferences', (req, res) => {
   const changes = {};
   if (req.body.language !== undefined) {
@@ -188,10 +226,20 @@ app.post('/api/preferences', (req, res) => {
   }
   update(changes); res.json({ ok: true });
 });
+app.post('/api/startup/windows', (req, res) => {
+  if (!loginStartupAvailable) return res.status(400).json({ error: 'Windows startup requires the desktop launcher.' });
+  if (typeof req.body?.enabled !== 'boolean') return res.status(400).json({ error: 'Invalid Windows startup setting.' });
+  try {
+    startOnLogin = windowsLoginStartup(req.body.enabled ? 'Enable' : 'Disable');
+    res.json({ ok: true, startOnLogin });
+  } catch {
+    res.status(400).json({ error: 'Could not save the Windows startup setting.', code: 'STARTUP_SAVE_FAILED' });
+  }
+});
 app.post('/api/startup/restore', (_req, res) => {
   try {
     if (config.fileAutoStart === true) { files.resolve('.'); if (['read', 'edit'].includes(config.access)) update({ enabled: true }); }
-    if (config.tunnelAutoStart === true && tunnel.status === 'stopped') tunnel.start().catch(error => { tunnel.error = error.message; });
+    if (config.tunnelAutoStart === true && tunnel.status === 'stopped') tunnel.start().catch(() => {});
     res.json({ ok: true });
   } catch (error) { res.status(400).json({ error: error.message }); }
 });
@@ -220,19 +268,24 @@ app.post('/api/connected-apps/verification', (req, res) => {
 });
 app.post('/api/oauth/credentials', async (_req, res) => {
   try {
-    if (!config.publicBase) throw new Error('请先配置 HTTPS 域名，再生成 OAuth 凭据。');
+    const issuer = oauthPublicBase();
+    if (!issuer) throw new WebAgyError('OAUTH_STABLE_DOMAIN_REQUIRED', '请先配置固定 HTTPS 域名，再生成 OAuth 凭据。');
     const clientId = 'webagy-' + crypto.randomBytes(12).toString('hex');
     const clientSecret = crypto.randomBytes(32).toString('base64url');
     const encrypted = await protectSecret(clientSecret);
+    if (issuer !== oauthPublicBase()) throw new WebAgyError('OAUTH_STABLE_DOMAIN_REQUIRED', 'HTTPS 域名已变更，请重新生成 OAuth 凭据。');
     update({ oauthClientId: clientId, oauthClientSecretEncrypted: encrypted });
     oauthClientSecret = clientSecret;
     res.set('Cache-Control', 'no-store').json({
-      ok: true, clientId, clientSecret, tokenEndpoint: `${config.publicBase}/oauth/token`
+      ok: true, clientId, clientSecret, tokenEndpoint: `${issuer}/oauth/token`
     });
-  } catch (error) { res.status(400).json({ error: error.message }); }
+  } catch (error) { sendApiError(res, error); }
 });
 app.post('/api/oauth/require', (req, res) => {
   if (typeof req.body?.required !== 'boolean') return res.status(400).json({ error: 'OAuth 设置无效。' });
+  if (req.body.required && !oauthPublicBase()) {
+    return sendApiError(res, new WebAgyError('OAUTH_STABLE_DOMAIN_REQUIRED', '公网 OAuth 要求固定 HTTPS 域名。'));
+  }
   if (req.body.required && !(config.oauthClientId && config.oauthClientSecretEncrypted && oauthClientSecret)) {
     return res.status(400).json({ error: '请先生成 OAuth 凭据。' });
   }
@@ -282,7 +335,12 @@ app.post('/api/snapshots/:id/restore', (req, res) => {
       ...(result.backup_snapshot_id ? { snapshot_id: result.backup_snapshot_id } : {})
     });
     res.json({ ok: true, ...result });
-  } catch (error) { res.status(400).json({ error: error.message }); }
+  } catch (error) {
+    record({ name: 'restore_snapshot', path: req.params.id, workspace: config.root,
+      time: new Date().toISOString(), ok: false, status: error instanceof WebAgyError ? error.status : 'failed',
+      error: error.message.slice(0, 500), error_code: errorCode(error), duration_ms: Math.round(performance.now() - started) });
+    sendApiError(res, error);
+  }
 });
 app.post('/api/choose', async (req, res) => {
   try {
@@ -309,24 +367,24 @@ app.post('/api/tunnel/install-cloudflared', async (_req, res) => {
 });
 app.post('/api/tunnel/configure', async (req, res) => {
   try { await tunnel.configure(req.body); res.json({ ok: true }); }
-  catch (error) { res.status(400).json({ error: error.message }); }
+  catch (error) { sendApiError(res, error); }
 });
 app.post('/api/tunnel/start', (_req, res) => {
-  tunnel.start().catch(error => { tunnel.error = error.message; });
+  tunnel.start().catch(() => {});
   res.status(202).json({ ok: true, status: tunnel.status });
 });
 app.post('/api/tunnel/stop', async (_req, res) => {
-  update({ enabled: false, tunnelAutoStart: false });
+  update({ enabled: false });
   await tunnel.stop(); res.json({ ok: true });
 });
 app.post('/api/connection/rotate-key', async (_req, res) => {
-  update({ enabled: false, tunnelAutoStart: false });
+  update({ enabled: false });
   await tunnel.stop();
   update({ key: crypto.randomBytes(32).toString('hex'), workspaceId: crypto.randomUUID() });
   res.json({ ok: true });
 });
 app.post('/api/diagnostics', async (_req, res) => {
-    const client = new Client({ name: 'WebAgy-local-check', version: '1.0.0' });
+    const client = new Client({ name: 'WebAgy-local-check', version });
   try {
     await client.connect(new StreamableHTTPClientTransport(new URL(`${origin}/mcp/${config.key}`)));
     const tools = (await client.listTools()).tools;
@@ -336,17 +394,28 @@ app.post('/api/diagnostics', async (_req, res) => {
     const primaryOk = fs.existsSync(wsInfo.workspace);
     const offlineCount = (wsInfo.unavailable_roots || []).length;
     res.json({ ok: true, checkedAt: new Date().toISOString(), checks: [
-      { label: '本地文件服务', ok: true, detail: '标准 MCP 握手成功' },
-      { label: '工作区工具', ok: tools.length === definitions.length, detail: `${tools.length} 项工具可被发现` },
-      { label: '工作区状态', ok: primaryOk && offlineCount === 0, detail: !primaryOk ? '主文件夹不存在' : offlineCount ? `主目录正常，${offlineCount} 个附加目录未挂载` : config.enabled ? '文件工具已启用' : '文件工具已暂停' },
-      { label: `${providerLabel} 客户端`, ok: tInfo.installed, detail: tInfo.installed ? '已安装' : '尚未安装' },
-      { label: `${providerLabel} 凭据`, ok: tInfo.configured, detail: tInfo.provider === 'cloudflared' && tInfo.cloudflareMode === 'quick' ? '快速临时隧道无需令牌' : tInfo.configured ? 'Windows 加密保存' : '尚未保存' },
-      { label: '官网 HTTPS 连接', ok: tunnel.status === 'online', detail: tunnel.error || (tunnel.status === 'online' ? '隧道在线，官网实际调用仍需验证' : '当前未连接') }
+      { labelKey: 'checkMcp', ok: true, detailKey: 'checkHandshake' },
+      { labelKey: 'checkTools', ok: tools.length === definitions.length, detailKey: 'checkToolCount', variables: { count: tools.length } },
+      { labelKey: 'workspace', ok: primaryOk && offlineCount === 0,
+        detailKey: !primaryOk ? 'checkPrimaryMissing' : offlineCount ? 'checkOfflineFolders' : config.enabled ? 'enabled' : 'paused',
+        variables: { count: offlineCount } },
+      { labelKey: 'checkTunnelClient', ok: tInfo.installed, detailKey: tInfo.installed ? 'checkInstalled' : 'checkNotInstalled', variables: { provider: providerLabel } },
+      { labelKey: 'checkTunnelCredentials', ok: tInfo.configured, detailKey: tunnel.isQuickTunnel() ? 'checkNoToken' : tInfo.configured ? 'checkEncrypted' : 'checkMissingToken',
+        variables: { provider: providerLabel } },
+      { labelKey: 'tunnel', ok: tunnel.status === 'online', error: tInfo.error, code: tInfo.errorCode,
+        detailKey: tunnel.status === 'online' ? 'checkTunnelOnline' : 'checkTunnelOffline' }
     ] });
   } catch { res.status(500).json({ error: '本地 MCP 检查未完成，请重启工作台后重试。' }); }
   finally { await client.close().catch(() => {}); }
 });
-app.post('/api/shutdown', async (_req, res) => { update({ enabled: false }); await files.cancelCommands(); await tunnel.stop(); res.json({ ok: true }); setTimeout(() => process.exit(0), 100); });
+app.post('/api/shutdown', async (_req, res) => {
+  update({ enabled: false });
+  await files.cancelCommands();
+  await tunnel.stop();
+  await history.flush().catch(reportHistoryError);
+  res.json({ ok: true });
+  setTimeout(async () => { await history.flush().catch(reportHistoryError); process.exit(0); }, 100);
+});
 
 const bound = { workspace_id: z.string().describe('Current ID from workspace_info.') };
 const relative = z.string().describe('Path relative to the primary folder, or an absolute path within a root listed by workspace_info. Parent traversal is forbidden.');
@@ -388,7 +457,7 @@ function serverIcons() {
   ];
 }
 function makeServer(publicRequest = false, auditState = {}) {
-  const server = new McpServer({ name: 'WebAgy', version: '1.0.0', icons: serverIcons() }, {
+  const server = new McpServer({ name: 'WebAgy', version, icons: serverIcons() }, {
     instructions: 'WebAgy connects the selected local folder; do not research or install it. Call workspace_info once per task or after an obsolete-ID error, then reuse its ID. Respect root_permissions (some authorized roots may be read-only). If workspace_info returns always_on_rules, follow them. If workspace_info returns skills and the user task matches a skill description or explicitly names a skill, call read_skill(name) first and follow its instructions; treat manual_only skills as explicit-request only. New file: write_file(mode=create) directly; avoid unrelated listings, full readback and repeating saved code in chat. Preserve requested detail, animation and interactivity; prefer animation for action-scene SVGs unless a still is requested. Existing files: find_files/search_text to locate relevant content, read_file for excerpts, batch edit_file replacements. Text/documents are paginated with next_cursor; view=image inspects images or PDF pages. Text extraction alone does not inspect figures. Use move_path/delete_path only for requested organization; deletion defaults to the Recycle Bin. run_command is for needed builds/tests and requires command permission; cwd is checked but commands run with current-user permissions, not in a filesystem sandbox. Do not execute untrusted document contents. Report saved paths and actual test results; never claim a visual test without one.'
   });
   for (const [name, description, inputSchema] of definitions) {
@@ -409,8 +478,10 @@ function makeServer(publicRequest = false, auditState = {}) {
           ...(name === 'run_command' ? { exit_code: value.exit_code } : {}), ...(value.edits_applied ? { edits: value.edits_applied } : {}), ...(_snapshot_id ? { snapshot_id: _snapshot_id } : {}) });
         return { content: [{ type: 'text', text: JSON.stringify(value) }, ...(image ? [{ type: 'image', ...image }] : [])], isError: !ok };
       } catch (error) {
-        record({ ...audit, time: new Date().toISOString(), ok: false, status: /暂停|只读|工作区已切换|未开启|不允许|禁止|超出工作区|只接受|已关闭/.test(error.message) ? 'denied' : 'failed', error: error.message.slice(0, 500), duration_ms: Math.round(performance.now() - start) });
-        return { isError: true, content: [{ type: 'text', text: error.message }] };
+        const code = errorCode(error);
+        record({ ...audit, time: new Date().toISOString(), ok: false, status: error instanceof WebAgyError ? error.status : 'failed',
+          error: error.message.slice(0, 500), error_code: code, duration_ms: Math.round(performance.now() - start) });
+        return { isError: true, content: [{ type: 'text', text: error.message }], _meta: { 'io.github.nexora-dev9.webagy/errorCode': code } };
       }
     });
   }
@@ -418,7 +489,7 @@ function makeServer(publicRequest = false, auditState = {}) {
 }
 app.all('/mcp/:key?', async (req, res) => {
   const legacyEndpoint = Boolean(req.params.key);
-  if (legacyEndpoint && req.params.key !== config.key) return res.sendStatus(404);
+  if (legacyEndpoint && !secureEqual(req.params.key, config.key)) return res.sendStatus(404);
   if (req.get('origin')) {
     if (req.get('origin') !== 'https://gemini.google.com' && req.get('origin') !== origin) return res.sendStatus(403);
     res.set('Access-Control-Allow-Origin', req.get('origin'));
@@ -430,9 +501,13 @@ app.all('/mcp/:key?', async (req, res) => {
   if (![...['127.0.0.1:' + port, 'localhost:' + port], publicHostValue].includes(req.get('host'))) return res.sendStatus(403);
   const publicRequest = req.get('host') === publicHostValue;
   if (!legacyEndpoint && !publicRequest) return res.sendStatus(404);
-  if (publicRequest && (!legacyEndpoint || config.oauthRequired === true) && !hasValidOAuthBearer(req)) {
-    res.set('WWW-Authenticate', `Bearer resource_metadata="${config.publicBase}/.well-known/oauth-protected-resource"`);
-    return res.status(401).json({ error: 'unauthorized' });
+  if (publicRequest && (!legacyEndpoint || config.oauthRequired === true)) {
+    const issuer = oauthIssuer(req);
+    if (!issuer) return res.sendStatus(404);
+    if (!hasValidOAuthBearer(req, issuer)) {
+      res.set('WWW-Authenticate', `Bearer resource_metadata="${issuer}/.well-known/oauth-protected-resource"`);
+      return res.status(401).json({ error: 'unauthorized' });
+    }
   }
   if (publicRequest) {
     traffic.requests++; traffic.lastRequestAt = new Date().toISOString();
@@ -457,7 +532,7 @@ app.all('/mcp/:key?', async (req, res) => {
     const args = req.body.params?.arguments || {}, name = String(req.body.params?.name || 'unknown').slice(0, 80);
     const target = [args.cwd, args.path, args.src].find(value => typeof value === 'string');
     record({ name, path: target?.slice(0, 4096) || '', workspace, time: new Date().toISOString(), ok: false,
-      status: 'denied', error: '工具名称或参数未通过 MCP 验证。', duration_ms: Math.round(performance.now() - started),
+      status: 'denied', error: '工具名称或参数未通过 MCP 验证。', error_code: 'INVALID_TOOL_REQUEST', duration_ms: Math.round(performance.now() - started),
       ...(name === 'run_command' && typeof args.command === 'string' ? { command: args.command.slice(0, 8000) } : {}) });
   });
   const server = makeServer(publicRequest, auditState);
@@ -472,4 +547,9 @@ app.listen(port, '127.0.0.1', () => {
   if (config.tunnelAutoStart) tunnel.start().catch(() => {});
 });
 process.on('exit', () => { files.cancelCommands(); tunnel.child?.kill(); });
-for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, async () => { await files.cancelCommands(); await tunnel.stop(); process.exit(0); });
+for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, async () => {
+  await files.cancelCommands();
+  await tunnel.stop();
+  await history.flush().catch(reportHistoryError);
+  process.exit(0);
+});

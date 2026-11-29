@@ -4,17 +4,18 @@ import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { Worker } from 'node:worker_threads';
+import { denied, WebAgyError } from './errors.mjs';
 
 const base = path.dirname(fileURLToPath(import.meta.url));
 const host = path.join(base, 'WebAgy.WorkspaceHost.exe');
 function requireHost() {
-  if (process.platform !== 'win32' || !fs.existsSync(host)) throw new Error('请运行 Build.ps1，生成 Windows 命令与回收站助手。');
+  if (process.platform !== 'win32' || !fs.existsSync(host)) throw new WebAgyError('WORKSPACE_HOST_MISSING', '找不到 Windows 工作区助手。请重新解压完整的 Windows 发行包。');
 }
 export function checkAgentPermission(files, id, capability) {
   files.check(id, true);
   if (files.config[capability] !== true) {
-    const error = new Error(capability === 'allowCommands' ? '未开启命令权限，请在偏好设置中开启“允许 AI 执行工作区命令”。' : '未开启整理权限，请在偏好设置中开启“允许 AI 移动和删除文件”。');
-    error.code = 'PERMISSION_DENIED'; throw error;
+    if (capability === 'allowCommands') throw denied('COMMAND_PERMISSION_REQUIRED', '未开启命令权限，请在偏好设置中开启“允许 AI 执行工作区命令”。');
+    throw denied('FILE_MANAGEMENT_PERMISSION_REQUIRED', '未开启整理权限，请在偏好设置中开启“允许 AI 移动和删除文件”。');
   }
 }
 function collector(limit = 16384) {
@@ -68,7 +69,7 @@ export function searchWorkspace(files, name, args) {
   const scope = files.scope(args.path ?? '.');
   files.resolve(args.path ?? '.');
   if (name === 'find_files') {
-    if (typeof args.pattern !== 'string' || !args.pattern || args.pattern.length > 1024 || args.pattern.includes('\0') || path.win32.isAbsolute(args.pattern) || path.posix.isAbsolute(args.pattern) || args.pattern.includes(':') || args.pattern.split(/[\\/]/).includes('..')) throw new Error('搜索 pattern 只接受工作区内的 glob 或文件名，不允许绝对路径或 ..。');
+    if (typeof args.pattern !== 'string' || !args.pattern || args.pattern.length > 1024 || args.pattern.includes('\0') || path.win32.isAbsolute(args.pattern) || path.posix.isAbsolute(args.pattern) || args.pattern.includes(':') || args.pattern.split(/[\\/]/).includes('..')) throw denied('INVALID_SEARCH_PATTERN', '搜索 pattern 只接受工作区内的 glob 或文件名，不允许绝对路径或 ..。');
   } else if (typeof args.query !== 'string' || !args.query || args.query.length > 4096) throw new Error('query 必须是 1–4096 字符。');
   const max = args.max_results ?? (name === 'find_files' ? 200 : 100);
   if (!Number.isInteger(max) || max < 1 || max > 1000) throw new Error('max_results 应为 1–1000。');
@@ -103,7 +104,7 @@ async function preflightTree(files, id, relative) {
     if (count % 100 === 0) await new Promise(resolve => setImmediate(resolve));
   }
 }
-function rootMutation(files, target) { if (path.relative(files.scope(target).root, target) === '') throw new Error('禁止移动、覆盖或删除工作区根目录。'); }
+function rootMutation(files, target) { if (path.relative(files.scope(target).root, target) === '') throw denied('WORKSPACE_ROOT_PROTECTED', '禁止移动、覆盖或删除工作区根目录。'); }
 function recycle(target) {
   requireHost();
   return new Promise((resolve, reject) => {

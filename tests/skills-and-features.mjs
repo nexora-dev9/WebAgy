@@ -8,6 +8,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { WorkspaceFiles } from '../workspace-files.mjs';
 import { SnapshotStore } from '../snapshots.mjs';
+import http from 'node:http';
 import { discoverSkills, readSkill, loadAlwaysOnRules } from '../skills.mjs';
 import { Tunnel, validateDomain } from '../tunnel.mjs';
 
@@ -187,6 +188,7 @@ await check('Snapshots capture pre-edit state and restore cleanly with undoable 
   assert.equal(fs.readFileSync(path.join(root, 'doc.txt'), 'utf8'), 'EDITED_V2');
 });
 
+const mockCloudflared = path.join(fixture, 'cf-state', 'mock-cloudflared.exe');
 await check('Cloudflare domain validation, quick/token configuration and mock cloudflared startup work', async () => {
   assert.equal(validateDomain('desk.example.com', 'cloudflared'), 'https://desk.example.com');
   assert.throws(() => validateDomain('http://desk.example.com', 'cloudflared'));
@@ -195,24 +197,9 @@ await check('Cloudflare domain validation, quick/token configuration and mock cl
 
   const cfState = path.join(fixture, 'cf-state');
   fs.mkdirSync(cfState, { recursive: true });
-  let cfConfig = { publicBase: '', tunnelAutoStart: false };
-  const mockCmd = path.join(cfState, 'mock-cloudflared.cmd');
-  const mockScript = path.join(cfState, 'mock-cloudflared.cjs');
-  fs.writeFileSync(mockScript, `
-const args = process.argv.slice(2);
-if (args.includes('--url')) {
-  console.error('INF |  https://demo-quick-check.trycloudflare.com  |');
-  setTimeout(() => {}, 10000);
-} else if (args.includes('run')) {
-  if (!process.env.TUNNEL_TOKEN || args.some(a => a.includes(process.env.TUNNEL_TOKEN))) process.exit(2);
-  console.error('INF Registered tunnel connection connIndex=0');
-  setTimeout(() => {}, 10000);
-}
-`, 'utf8');
-  fs.writeFileSync(mockCmd, `@"${process.execPath}" "${mockScript}" %*\r\n`, 'utf8');
-  // Use a real exe wrapper? spawn() without shell cannot run .cmd directly, so test via node exe? No, compile a tiny mock or test config + Quick/Token using PowerShell? Wait: csc.exe is available! Let's compile a tiny 10-line C# mock-cloudflared.exe!
+  let cfConfig = { publicBase: 'https://old.example.test', tunnelAutoStart: false, oauthRequired: true };
   const mockCs = path.join(cfState, 'MockCloudflared.cs');
-  const mockExe = path.join(cfState, 'mock-cloudflared.exe');
+  const mockExe = mockCloudflared;
   fs.writeFileSync(mockCs, `
 using System;
 using System.Threading;
@@ -221,6 +208,9 @@ class Program {
     string joined = string.Join(" ", args);
     if (joined.Contains("--url")) {
       Console.Error.WriteLine("INF |  https://demo-quick-check.trycloudflare.com  |");
+      Console.Error.Flush();
+      Thread.Sleep(200);
+      Console.Error.WriteLine("INF Registered tunnel connection connIndex=0");
       Console.Error.Flush();
       Thread.Sleep(15000);
       return 0;
@@ -242,10 +232,22 @@ class Program {
   process.env.GEMINI_CLOUDFLARED_PATH = mockExe;
   const tunnel = new Tunnel({ base: project, stateRoot: cfState, port: 3008, getConfig: () => cfConfig, update: v => { cfConfig = { ...cfConfig, ...v }; } });
   try {
+    await assert.rejects(tunnel.configure({ provider: 'cloudflared', cloudflareMode: 'quick' }), { code: 'QUICK_TUNNEL_OAUTH_REQUIRED' });
+    assert.equal(tunnel.currentPublicBase(), 'https://old.example.test');
+    cfConfig = { ...cfConfig, tunnelProvider: 'cloudflared', cloudflareMode: 'quick' };
+    await assert.rejects(tunnel.start(), { code: 'QUICK_TUNNEL_OAUTH_REQUIRED' });
+    assert.equal(tunnel.info().errorCode, 'QUICK_TUNNEL_OAUTH_REQUIRED');
+    cfConfig = { ...cfConfig, oauthRequired: false };
     await tunnel.configure({ provider: 'cloudflared', cloudflareMode: 'quick', autoStart: false });
     assert.equal(tunnel.info().provider, 'cloudflared');
     assert.equal(tunnel.info().configured, true);
-    await tunnel.start();
+    assert.equal(tunnel.currentPublicBase(), '');
+    const connection = tunnel.start();
+    while (!tunnel.currentPublicBase() && tunnel.status === 'connecting') {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.equal(tunnel.status, 'connecting');
+    await connection;
     assert.equal(tunnel.status, 'online');
     assert.equal(tunnel.currentPublicBase(), 'https://demo-quick-check.trycloudflare.com');
     await tunnel.stop();
@@ -280,12 +282,12 @@ fs.writeFileSync(path.join(stateDir, 'config.json'), JSON.stringify({
   skillDirs: [],
   key: randomUUID().replaceAll('-', ''),
   workspaceId: randomUUID(),
-  publicBase: ''
+  publicBase: 'https://stable.example.test'
 }));
 const port = 3029;
 const address = 'http://127.0.0.1:' + port;
 const child = spawn(process.execPath, [path.join(project, 'server.mjs')], {
-  env: { ...process.env, GEMINI_WORKSPACE_PORT: String(port), GEMINI_WORKSPACE_STATE: stateDir, GEMINI_SKILLS_HOME: fakeHome },
+  env: { ...process.env, GEMINI_WORKSPACE_PORT: String(port), GEMINI_WORKSPACE_STATE: stateDir, GEMINI_SKILLS_HOME: fakeHome, GEMINI_CLOUDFLARED_PATH: mockCloudflared },
   windowsHide: true,
   stdio: ['ignore', 'pipe', 'pipe']
 });
@@ -303,6 +305,14 @@ try {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...(csrf ? { 'X-Workspace-Csrf': csrf } : {}) },
     body: JSON.stringify(data)
+  });
+  const getState = async () => (await fetch(address + '/api/state')).json();
+  const publicStatus = (hostname, route) => new Promise((resolve, reject) => {
+    const request = http.get(address + route, { headers: { Host: hostname } }, response => {
+      response.resume();
+      response.on('end', () => resolve(response.statusCode));
+    });
+    request.on('error', reject);
   });
 
   await check('Custom skill dir API updates live without pausing workspace and exposes skills via MCP', async () => {
@@ -329,6 +339,47 @@ try {
     const refRes = await client.callTool({ name: 'read_skill', arguments: { workspace_id: info.workspace_id, name: 'custom-viz', resource_path: 'references/palette.md' } });
     assert.equal(refRes.isError, false);
     assert.equal(JSON.parse(refRes.content[0].text).content, 'Colorblind-safe palette.');
+
+    const newSkill = path.join(customSkillsRoot, 'new-skill');
+    fs.mkdirSync(newSkill);
+    fs.writeFileSync(path.join(newSkill, 'SKILL.md'), '---\nname: new-skill\ndescription: Newly added fixture.\n---\nNew skill.');
+    const current = JSON.parse((await client.callTool({ name: 'workspace_info', arguments: {} })).content[0].text);
+    assert.ok(current.skills.some(s => s.name === 'new-skill'));
+    assert.equal((await post('preferences', { enableSkills: false })).status, 200);
+    assert.equal((await getState()).skills.length, 0);
+    assert.equal((await post('preferences', { enableSkills: true })).status, 200);
+    assert.ok((await getState()).skills.some(s => s.name === 'new-skill'));
+  });
+
+  await check('Quick mode advertises only the current private endpoint and exposes no registered-app metadata', async () => {
+    const quickHost = 'demo-quick-check.trycloudflare.com';
+    assert.equal((await getState()).registeredMcp, 'https://stable.example.test/mcp');
+    assert.equal((await post('tunnel/configure', { provider: 'cloudflared', cloudflareMode: 'quick' })).status, 200);
+    const stopped = await getState();
+    assert.equal(stopped.publicMcp, '');
+    assert.equal(stopped.registeredMcp, '');
+    assert.equal(stopped.oauthTokenEndpoint, '');
+    assert.equal((await (await post('oauth/credentials', {})).json()).code, 'OAUTH_STABLE_DOMAIN_REQUIRED');
+    assert.equal(await publicStatus('stable.example.test', '/.well-known/oauth-protected-resource'), 403);
+    assert.equal((await post('tunnel/start', {})).status, 202);
+    try {
+      let current;
+      for (let i = 0; i < 60; i++) {
+        current = await getState();
+        if (current.tunnel.status === 'online') break;
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      assert.equal(current.tunnel.status, 'online');
+      assert.equal(current.oauthAvailable, false);
+      assert.ok(current.publicMcp.startsWith('https://' + quickHost + '/mcp/'));
+      assert.equal(await publicStatus(quickHost, '/.well-known/oauth-protected-resource'), 404);
+      assert.equal(await publicStatus(quickHost, '/.well-known/google-connected-apps'), 404);
+      assert.equal(await publicStatus(quickHost, '/mcp'), 404);
+    } finally {
+      assert.equal((await post('tunnel/stop', {})).status, 200);
+    }
+    assert.equal((await getState()).publicMcp, '');
+    assert.equal((await post('settings', { enabled: true })).status, 200);
   });
 
   await check('MCP edit records snapshot_id and local API restores file cleanly', async () => {
@@ -345,9 +396,19 @@ try {
     assert.ok(editRecord?.snapshot_id);
     assert.ok(state.snapshotIds.includes(editRecord.snapshot_id));
     assert.equal((await post('snapshots/' + editRecord.snapshot_id + '/restore', {}, '')).status, 403);
+    assert.equal((await post('settings', { access: 'read' })).status, 200);
+    const readOnly = await (await fetch(address + '/api/state')).json();
+    assert.equal(readOnly.enabled, false);
+    const refused = await client.callTool({ name: 'write_file', arguments: { workspace_id: readOnly.workspace_id, path: 'restore-me.txt', content: 'DENIED' } });
+    assert.equal(refused._meta['io.github.nexora-dev9.webagy/errorCode'], 'WORKSPACE_PAUSED');
     const restoreRes = await post('snapshots/' + editRecord.snapshot_id + '/restore', {});
     assert.equal(restoreRes.status, 200);
     assert.equal(fs.readFileSync(path.join(root, 'restore-me.txt'), 'utf8'), 'BEFORE_MCP_EDIT');
+    assert.equal((await post('shutdown', {})).status, 200);
+    const history = JSON.parse(fs.readFileSync(path.join(stateDir, 'history.json'), 'utf8'));
+    assert.equal(history.at(-1).name, 'restore_snapshot');
+    assert.equal(history.at(-2).status, 'denied');
+    assert.equal(history.at(-2).error_code, 'WORKSPACE_PAUSED');
   });
 
   console.log(JSON.stringify({ passed: true, checks }));

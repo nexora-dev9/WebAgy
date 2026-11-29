@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { WebAgyError } from './errors.mjs';
 
 export class SnapshotStore {
   constructor(stateRoot, { maxSnapshots = 30, maxBytes = 2 * 1024 * 1024 } = {}) {
@@ -10,6 +11,7 @@ export class SnapshotStore {
     this.maxBytes = maxBytes;
     fs.mkdirSync(this.dir, { recursive: true });
     this.items = this.#load();
+    this.revision = 0;
   }
 
   #load() {
@@ -27,6 +29,7 @@ export class SnapshotStore {
     const tmp = this.indexPath + '.tmp';
     fs.writeFileSync(tmp, JSON.stringify(this.items, null, 2));
     fs.renameSync(tmp, this.indexPath);
+    this.revision++;
   }
 
   #dataPath(id) {
@@ -72,11 +75,11 @@ export class SnapshotStore {
   }
 
   restore(id, files) {
-    if (typeof id !== 'string' || !/^[a-f0-9-]{6,64}$/i.test(id)) throw new Error('快照编号无效。');
+    if (typeof id !== 'string' || !/^[a-f0-9-]{6,64}$/i.test(id)) throw new WebAgyError('SNAPSHOT_INVALID', '快照编号无效。');
     const entry = this.items.find(item => item.id === id);
-    if (!entry || !fs.existsSync(this.#dataPath(id))) throw new Error('未找到对应的文件快照，可能已被自动清理。');
+    if (!entry || !fs.existsSync(this.#dataPath(id))) throw new WebAgyError('SNAPSHOT_MISSING', '未找到对应的文件快照，可能已被自动清理。');
     const resolved = files.resolve(entry.targetPath, true);
-    files.assertWritablePath(resolved);
+    files.assertRootWritable(resolved);
     const data = fs.readFileSync(this.#dataPath(id));
     let backupId = null;
     if (fs.existsSync(resolved)) {

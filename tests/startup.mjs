@@ -102,5 +102,35 @@ await withServer(languageState, async state => {
 });
 await withServer(languageState, state => assert.equal(state.language, 'en'));
 results.push({ name: 'A clean install starts in English and remembers both language choices after restarting', passed: true });
+const preferencesState = path.join(fixture, 'startup-preferences');
+const post = (state, route, payload = {}) => fetch(address + '/api/' + route, {
+  method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Workspace-Csrf': state.csrf }, body: JSON.stringify(payload)
+});
+await withServer(preferencesState, async state => {
+  assert.equal(state.tunnel.autoStart, false);
+  assert.equal(state.startOnLogin, false);
+  assert.equal((await post(state, 'preferences', { tunnelAutoStart: true, fileAutoStart: true })).status, 200);
+  assert.equal((await post(state, 'tunnel/configure', { domain: 'sample.ngrok-free.dev' })).status, 200);
+  assert.equal((await post(state, 'tunnel/stop')).status, 200);
+  assert.equal((await post(state, 'connection/rotate-key')).status, 200);
+  const saved = await (await fetch(address + '/api/state')).json();
+  assert.equal(saved.tunnel.autoStart, true);
+  assert.equal(saved.fileAutoStart, true);
+  assert.equal(saved.enabled, false);
+});
+await withServer(preferencesState, async state => {
+  assert.equal(state.tunnel.autoStart, true);
+  assert.equal(state.fileAutoStart, true);
+  assert.equal(state.enabled, true);
+  assert.equal(state.loginStartupAvailable, false);
+  assert.equal((await post(state, 'startup/windows', { enabled: true })).status, 400);
+  assert.equal((await post(state, 'preferences', { tunnelAutoStart: false, fileAutoStart: false })).status, 200);
+});
+await withServer(preferencesState, state => {
+  assert.equal(state.tunnel.autoStart, false);
+  assert.equal(state.fileAutoStart, false);
+  assert.equal(state.enabled, false);
+});
+results.push({ name: 'Disconnect, key rotation, and credential saves preserve startup preferences across restarts', passed: true });
 fs.writeFileSync(path.join(project, '.local', 'startup-test-results.json'), JSON.stringify({ passed: true, modelRequests: 0, results }, null, 2));
 console.log(JSON.stringify({ passed: true, startupChecks: results.length, modelRequests: 0 }));

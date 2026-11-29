@@ -14,7 +14,7 @@ assert.equal(compile.status,0,compile.stdout+compile.stderr);
 process.env.GEMINI_NGROK_PATH=mock;
 process.env.HTTP_PROXY='http://localhost:1';process.env.HTTPS_PROXY='http://localhost:1';process.env.ALL_PROXY='socks5://localhost:1';
 let config={publicBase:'',key:randomUUID().replaceAll('-',''),tunnelAutoStart:false};
-const tunnel=new Tunnel({base,stateRoot,port:3008,getConfig:()=>config,update:value=>config={...config,...value}});
+const tunnel=new Tunnel({base,stateRoot,port:3008,getConfig:()=>config,update:value=>config={...config,...value},retryDelays:[100,100,100,100]});
 const checks=[];
 try{
   await tunnel.configure({domain:'sample.ngrok-free.dev',token:'LOCAL_TEST_ONLY_'+randomUUID().replaceAll('-',''),autoStart:false});
@@ -48,12 +48,37 @@ try{
   assert.ok(tunnel.events.every(event=>Object.keys(event).every(key=>['time','kind','level','code'].includes(key))));
   checks.push('成功公网响应可修正陈旧状态，事件记录不包含 URL、令牌或原始载荷');
   await tunnel.stop();delete process.env.ARGON_MOCK_RECOVER;
+  process.env.ARGON_MOCK_COUNTER=path.join(stateRoot,'attempts.txt');
+  process.env.ARGON_MOCK_TRANSIENT_FAILURES='2';
+  const retrying=tunnel.start();
+  assert.equal(tunnel.start(),retrying);
+  await retrying;
+  assert.equal(tunnel.info().status,'online');
+  assert.equal(tunnel.info().attempt,3);
+  assert.equal(fs.readFileSync(process.env.ARGON_MOCK_COUNTER,'utf8'),'3');
+  await tunnel.stop();
+  delete process.env.ARGON_MOCK_TRANSIENT_FAILURES;
+  checks.push('两个连接请求共用一轮重试，并在第 3 次成功');
+
   process.env.ARGON_MOCK_ERROR='1';
+  const cancelRetry=tunnel.start();
+  for(let i=0;i<100&&!(tunnel.info().attempt===1&&!tunnel.child&&tunnel.error);i++) await new Promise(r=>setTimeout(r,10));
+  assert.equal(tunnel.info().attempt,1);
+  assert.equal(tunnel.child,null);
+  await tunnel.stop();
+  await cancelRetry;
+  await new Promise(r=>setTimeout(r,140));
+  assert.equal(fs.readFileSync(process.env.ARGON_MOCK_COUNTER,'utf8'),'4');
+  checks.push('等待重试时取消会停止当前轮次且不启动下一个子进程');
+
   await assert.rejects(tunnel.start(),/ERR_NGROK_9010/);
   for(let i=0;i<50&&tunnel.child;i++)await new Promise(r=>setTimeout(r,20));
   assert.equal(tunnel.status,'stopped');assert.equal(tunnel.child,null);
   assert.match(tunnel.error,/账户不支持/);
-  checks.push('失败连接保留明确错误并清理子进程');
+  assert.equal(tunnel.info().attempt,5);
+  assert.equal(tunnel.info().exhausted,true);
+  assert.equal(fs.readFileSync(process.env.ARGON_MOCK_COUNTER,'utf8'),'9');
+  checks.push('一次连接最多启动 5 次，最终保留错误并清理子进程');
   const report={checkedAt:new Date().toISOString(),passed:true,checks,externalNetworkConnections:0,mockClient:true};
   fs.writeFileSync(path.join(base,'.local/test-lifecycle-results.json'),JSON.stringify(report,null,2));
   console.log(JSON.stringify(report));

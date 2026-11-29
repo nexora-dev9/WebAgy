@@ -14,7 +14,7 @@ Gemini 原生自定义应用需要能访问的 HTTPS MCP 入口，无法直接�
 | 自有 HTTPS 反代或服务器加反向转发 | 高级设计方案 | 自己维护 TLS、访问限制、转发和生命周期 |
 | 本地浏览器扩展桥接 | 另一种架构 | 可不开放公网 MCP，但依赖扩展执行工具及网页兼容性 |
 
-在「连接设置」选择提供方。面板可以下载并验证官方 `cloudflared` 安装文件。Quick 自动取得临时地址，Named 填入自己路由好的 HTTPS 域名和隧道令牌。启动后复制本次连接生成的 MCP 地址。
+在「连接设置」选择提供方。面板可以下载并验证官方 `cloudflared` 安装文件。Quick 自动取得临时私人 MCP 地址。Named 使用自己路由好的 HTTPS 域名与隧道令牌。注册式 Connected App、域名验证和 OAuth 需使用固定域名。已启用公网 OAuth 强制要求时，可继续使用固定域名，或在「连接设置」确认关闭该要求后再使用 Quick。
 
 [Cloudflare 官方说明](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/)指出 Quick Tunnel 使用临时地址，无稳定性保证，也不支持 SSE。固定 MCP 地址可选 Named 或 ngrok。Cloudflare 本地自动化使用模拟客户端，官网读写请用自己的隧道和账号验收。
 

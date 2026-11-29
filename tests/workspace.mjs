@@ -202,6 +202,7 @@ try {
   assert.equal((await fetch(address+'/i18n.js')).status,200);
   checks.push({ name: 'Language preference persists without changing workspace authority and requires CSRF', passed: true });
   assert.equal((await fetch(address + '/api/state', { headers: { Origin: 'https://unrelated.example' } })).status, 403);
+  assert.equal((await fetch(address + '/api/state', { headers: { 'CF-Ray': 'local-test' } })).status, 403);
   assert.equal((await getPublic('/.well-known/google-connected-apps')).status, 404);
   const verificationJson = JSON.stringify({ verification_tokens: ['local-test-verification-token'] });
   assert.equal((await post('/api/connected-apps/verification', { verification: verificationJson }, state.csrf)).status, 200);

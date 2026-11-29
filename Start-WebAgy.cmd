@@ -2,7 +2,7 @@
 if not exist "%~dp0.local\bin\ngrok.exe" if not exist "%~dp0.local\bin\cloudflared.exe" (
     powershell.exe -NoProfile -File "%~dp0Install-Tunnel.ps1"
     if errorlevel 1 (
-        echo Connection client setup did not finish. See README.md.
+        echo Connection client setup did not finish. See https://github.com/nexora-dev9/WebAgy
         pause
         exit /b 1
     )

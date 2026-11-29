@@ -4,7 +4,7 @@
 
 ## 1. Confirm the prerequisites
 
-Use Windows 10/11 x64, Edge, Windows PowerShell 5.1 and .NET Framework 4.x. You also need a Gemini account eligible for custom Connected Apps and your own ngrok account. No model API key is used.
+Use Windows 10/11 x64, Windows PowerShell 5.1, .NET Framework 4.8 and Microsoft Edge WebView2 Runtime. You also need a Gemini account eligible for custom Connected Apps and your own ngrok account. No model API key is used.
 
 Google's [current requirements](https://support.google.com/gemini/answer/17209137) include personal-account, age/location, activity and English-interface conditions. Verify the actual feature in your account before investing time in tunnel setup. A subscription alone does not guarantee access.
 
@@ -12,21 +12,21 @@ Google's [current requirements](https://support.google.com/gemini/answer/1720913
 
 For a Windows release ZIP, fully extract it into a writable directory such as D:\\Apps\\WebAgy. Double-click Start-WebAgy.cmd. On first run it downloads the official ngrok client, verifies its signature and opens the desktop entry. It never installs a system service. Later you can open WebAgy.exe directly.
 
-For source: install Node.js 22+, open PowerShell in the source root, then run:
+For a source build, install Node.js 22.13 or newer and run these commands from the source root in PowerShell.
 
     .\Setup.ps1
     .\Build.ps1
     .\Start-WebAgy.cmd
 
-Setup installs locked npm dependencies and the official connection client. Build uses the Windows .NET C# compiler. Do not run a ZIP without extracting it or copy only the EXE.
+Setup installs locked npm dependencies and the official connection client. Build uses the Windows .NET C# compiler and downloads a pinned WebView2 SDK from Microsoft NuGet. Do not run a ZIP without extracting it or copy only the EXE.
 
 If script policy or signature checks fail, inspect the actual error and your Windows policy. Do not disable security controls or substitute an unverified executable.
 
 ## 3. Configure your tunnel
 
-Choose a provider in **Connection**. For ngrok, use the HTTPS development domain and Authtoken from your own [ngrok dashboard](https://dashboard.ngrok.com/). For Cloudflare, choose Quick or use your own Named Tunnel domain and token. Save and start. See [Networking](NETWORKING.md).
+Choose a provider in **Connection**. For ngrok, use the HTTPS development domain and Authtoken from your own [ngrok dashboard](https://dashboard.ngrok.com/). For Cloudflare, choose Quick or use your own Named Tunnel domain and token. After saving, start or disconnect the tunnel from **Workspace**. See [Networking](NETWORKING.md).
 
-The token field is write-only; blank preserves a saved token. DPAPI ties saved credentials to the current Windows user. Optional auto-connect reconnects the tunnel on launch, but does not automatically enable file access.
+The token field is write-only. Leave it blank to keep the saved token. DPAPI ties saved credentials to the current Windows user. On launch, auto-connect and file access follow their respective preferences. A configured tunnel gets up to five attempts per connection, including the first attempt. Disconnecting pauses the current session and keeps your auto-connect preference.
 
 Wait for the tunnel status. If it fails, use [Networking](NETWORKING.md) and [Troubleshooting](TROUBLESHOOTING.md). TUN is not a universal prerequisite.
 
@@ -38,7 +38,7 @@ Treat the complete URL as a password. Do not post it in an issue or paste it int
 
 The custom-app route requires manual confirmation for each write. To configure no per-write prompt, use the registered Connected Apps Platform route described in the [registration guide](CONNECTED_APPS_PLATFORM.md).
 
-For the registered route, copy the separate **Registered-app MCP endpoint** from WebAgy's OAuth card, generate OAuth credentials there, and choose **Yes → Machine-to-machine OAuth Client Credentials** in Connected Console. Do not use the legacy private URL as the registered endpoint.
+For a registered app, configure a stable HTTPS hostname using ngrok or Cloudflare Named Tunnel. Copy the **Registered-app MCP endpoint** and generate credentials in WebAgy's OAuth card. Choose **Yes → Machine-to-machine OAuth Client Credentials** in Connected Console.
 
 ## 5. Select the folder
 
@@ -46,7 +46,7 @@ Choose an existing task folder, set Read only or Read and edit, then enable acce
 
 ## 6. Verify a real task
 
-Use Gemini's English interface and open a new Chat or Task. Type @ and select WebAgy from the menu. Google's availability depends on your account.
+Use Gemini's English interface and start a **Task**. Type `@` and select **WebAgy** from the menu. Chat also supports custom apps on eligible accounts. Use Task for a clearer progress view when the work takes several steps.
 
 Ask Gemini to inspect the workspace, create a small uniquely named text file, and read it back. A manually added custom app shows Allow for writes; a registered Connected App follows the per-tool confirmation settings configured in Connected Console. Verify the actual file and a successful tool entry in Activity.
 
@@ -56,4 +56,4 @@ Tunnel online, MCP handshake and tools/list alone do not prove model file access
 
 Open WebAgy, check the tunnel, choose the folder and enable access. Switching folders needs no app re-registration. A fresh install opens in English. Use **Preferences → Language** to switch and save the language for future launches. Set the Gemini website language separately.
 
-Closing the window leaves the service in the tray. Use the power button or tray Stop service and quit to end both file service and tunnel. Restarting defaults to paused; Preferences can opt into startup access with the saved folder and permission. Invalid roots remain paused. Before replacing files for an update, stop the old instance; retain private state locally and never include it in a bug report or source commit.
+Closing the window leaves the service in the tray. Use the power button or tray Stop service and quit to end both file service and tunnel. Under **Preferences → Startup and restore**, opt into launch at Windows sign-in, automatic tunnel connection or startup file access. Invalid roots remain paused. Before updating, stop the old instance and keep its private state locally.

@@ -14,7 +14,7 @@ A native Gemini custom app needs a reachable HTTPS MCP endpoint. It cannot direc
 | Your HTTPS reverse proxy or server + reverse forwarding | Advanced design option | Maintain TLS, access restriction, forwarding and lifecycle yourself |
 | Local browser extension bridge | A different architecture | Can avoid a public MCP endpoint but needs extension-mediated tool execution/compatibility |
 
-Select the provider in **Connection**. The dashboard can install the signed official `cloudflared` client. Choose **Quick** to obtain a temporary address, or **Named** and enter your routed HTTPS hostname and tunnel token. Use the WebAgy MCP URL for the current session.
+Select the provider in **Connection**. The dashboard can install the signed official `cloudflared` client. Choose **Quick** for a temporary private MCP URL, or **Named** and enter your routed HTTPS hostname and tunnel token. Registered Connected Apps, domain verification, and OAuth require a stable hostname. To use Quick when public OAuth is required, first review and turn off that requirement in **Connection**, or keep using a stable hostname.
 
 [Cloudflare Quick Tunnel documentation](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/) describes temporary addresses, no uptime guarantee and no SSE support. Use Named or ngrok when you need a stable MCP address. Local automated tests cover the Cloudflare lifecycle with a mock; verify real Gemini writes with your own provider and account.
 

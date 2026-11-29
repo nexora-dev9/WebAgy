@@ -1,10 +1,33 @@
 import { translate } from './i18n.js';
-let state, diagnostics, currentPage = 'workspace', activityFilter = 'all', formLoaded = false, stopped = false, refreshing = false, toastTimer;
+let state, diagnostics, currentPage = 'workspace', activityFilter = 'all', formLoaded = false, stopped = false, refreshInFlight, toastTimer;
 let language = localStorage.getItem('webagy.language') === 'zh-CN' ? 'zh-CN' : 'en';
 const busy = new Set();
+const offlineControls = new Set();
 const element = id => document.getElementById(id);
 const text = (key, variables) => translate(key, language, variables);
 const time = value => new Date(value).toLocaleTimeString(language === 'en' ? 'en-GB' : 'zh-CN', { hour12: false });
+const serviceControls = 'button:not([data-window-command]),select,input';
+
+function connectWindowControls() {
+  const bridge = location.search === '?desktopFrame=1' && window.chrome?.webview;
+  if (!bridge) return;
+  const controls = element('window-controls');
+  const maximize = controls.querySelector('[data-window-command="maximize"]');
+  bridge.addEventListener('message', ({ data }) => {
+    if (typeof data?.maximized !== 'boolean') return;
+    document.documentElement.classList.add('desktop-frame');
+    controls.hidden = false;
+    const label = data.maximized ? 'windowRestore' : 'windowMaximize';
+    maximize.dataset.i18nAria = label;
+    maximize.setAttribute('aria-label', text(label));
+    maximize.querySelector('use').setAttribute('href', data.maximized ? '#i-window-restore' : '#i-window-maximize');
+  });
+  for (const button of controls.querySelectorAll('[data-window-command]')) {
+    button.addEventListener('click', () => bridge.postMessage('window:' + button.dataset.windowCommand));
+  }
+  bridge.postMessage('window:ready');
+}
+
 function applyLanguage() {
   document.documentElement.lang = language;
   document.title = language === 'en' ? 'WebAgy — Local Workspace for Gemini' : 'WebAgy — Gemini 本地工作台';
@@ -13,29 +36,19 @@ function applyLanguage() {
   document.querySelectorAll('[data-i18n-aria]').forEach(node => node.setAttribute('aria-label', text(node.dataset.i18nAria)));
   document.querySelectorAll('[data-i18n-placeholder]').forEach(node => { node.placeholder = text(node.dataset.i18nPlaceholder); });
   element('page-breadcrumb').textContent = text(currentPage);
-  element('language').value = language;
+  if (!busy.has('language')) element('language').value = language;
   renderDiagnostics();
 }
-function errorText(value) {
-  if (language !== 'en' || !/[\u3400-\u9fff]/.test(value || '')) return value || text('genericError');
-  if (/ERR_NGROK_90(?:09|10)/.test(value)) return 'This ngrok account does not support an explicit client proxy. Use a reachable route or process routing.';
-  if (/ngrok.*(?:域名|HTTPS)|请输入.*域名/.test(value)) return 'Enter the HTTPS development domain assigned by ngrok, without a path or secret.';
-  if (/连接超时/.test(value)) return 'The tunnel connection timed out. Check the network and connection settings.';
-  if (/证书撤销列表/.test(value)) return 'The network could not retrieve the ngrok certificate revocation list. Check DNS and connectivity.';
-  if (/ngrok.*未能建立连接/.test(value)) return 'ngrok could not connect. Check the account, domain and network.' + (value.match(/ERR_NGROK_\d+/)?.[0] || '');
-  if (/请先断开/.test(value)) return 'Disconnect before changing connection settings.';
-  if (/正在连接/.test(value)) return 'A connection is already in progress.';
-  if (/cloudflared.*安装|安装.*cloudflared/.test(value)) return 'Install cloudflared first.';
-  if (/安装.*ngrok|尚未安装/.test(value)) return 'Install the ngrok client first.';
-  if (/Authtoken.*格式/.test(value)) return 'Enter the complete ngrok Authtoken.';
-  if (/保存.*Authtoken/.test(value)) return 'Save your ngrok Authtoken first.';
-  if (/密钥/.test(value)) return 'Windows could not read or save the encrypted account token.';
-  if (/只读/.test(value)) return 'This action needs write access. Check the selected folder and its read-only settings.';
-  if (/工作区已暂停/.test(value)) return 'File access is paused. Enable it in the workspace first.';
-  if (/工作区已切换|权限已变化/.test(value)) return 'The workspace or its permissions changed. Start the operation again.';
-  if (/不在已授权|超出工作区/.test(value)) return 'The path is outside the authorized folders.';
-  if (/未找到对应的文件快照/.test(value)) return 'This snapshot is no longer available.';
-  return text('genericError');
+function errorText(value, code) {
+  if (code) {
+    const key = 'error_' + code;
+    const localized = text(key);
+    if (localized !== key) {
+      const agentCode = value?.match(/ERR_NGROK_\d+/)?.[0];
+      return agentCode ? localized + ' (' + agentCode + ')' : localized;
+    }
+  }
+  return value || text('genericError');
 }
 function message(value) {
   clearTimeout(toastTimer); element('message').textContent = value; element('message').hidden = false;
@@ -51,14 +64,14 @@ function navigate(page) {
   });
   element('page-breadcrumb').textContent = text(page);
   if (location.hash !== '#' + page) history.replaceState(null, '', '#' + page);
-  window.scrollTo({ top: 0 });
+  element('workbench').scrollTo({ top: 0 });
 }
 async function api(route, data) {
   const response = await fetch('/api/' + route, data === undefined ? {} : {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Workspace-Csrf': state?.csrf || '' }, body: JSON.stringify(data)
   });
-  const result = await response.json();
-  if (!response.ok) throw new Error(errorText(result.error));
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) throw Object.assign(new Error(result.error), { code: result.code });
   return result;
 }
 function icon(name) {
@@ -91,7 +104,7 @@ function renderHistory(target, items, preview = false) {
       detail.textContent = item.command || item.pattern || item.query; content.append(detail);
     }
     if (item.error && !preview) {
-      const error = document.createElement('div'); error.className = 'event-error'; error.textContent = errorText(item.error); content.append(error);
+      const error = document.createElement('div'); error.className = 'event-error'; error.textContent = errorText(item.error, item.error_code); content.append(error);
     }
     const meta = document.createElement('div'); meta.className = 'event-meta';
     if (Number.isFinite(item.duration_ms)) {
@@ -116,7 +129,7 @@ function renderHistory(target, items, preview = false) {
           message(text('restoredToast'));
           await refresh().catch(() => {});
         } catch (error) {
-          message(errorText(error.message));
+          message(errorText(error.message, error.code));
           restore.disabled = false;
         }
       };
@@ -147,16 +160,21 @@ function syncProviderForm() {
 }
 function render() {
   if (!state || stopped) return;
+  if (!busy.has('language')) element('language').value = state.language === 'zh-CN' ? 'zh-CN' : 'en';
   const savedLanguage = state.language === 'zh-CN' ? 'zh-CN' : 'en';
   if (language !== savedLanguage) { language = savedLanguage; applyLanguage(); }
-  document.querySelectorAll('button,select,input').forEach(node => { node.disabled = false; });
+  document.querySelectorAll(serviceControls).forEach(node => { node.disabled = false; });
   const online = state.tunnel.status === 'online', connecting = state.tunnel.status === 'connecting';
   const statusKey = online ? 'online' : connecting ? 'connecting' : state.tunnel.error ? 'retryNeeded' : 'stopped';
+  const connectingDetail = state.tunnel.attempting && state.tunnel.attempt
+    ? text('tunnelAttempt', { attempt: state.tunnel.attempt, max: state.tunnel.maxAttempts })
+    : text('tunnelConnectingHelp');
   const folder = state.workspace.replace(/[\\/]$/, '').split(/[\\/]/).pop() || state.workspace;
   element('folder-name').textContent = folder; element('sidebar-folder').textContent = folder;
   element('root').textContent = state.workspace; element('root').title = state.workspace; element('access').value = state.access;
   const roots = element('additional-roots'); roots.replaceChildren();
-  const readOnlySet = new Set(state.read_only_roots || []);
+  const pathKey = value => state.caseInsensitivePaths ? value.toLowerCase() : value;
+  const readOnlySet = new Set((state.read_only_roots || []).map(pathKey));
   const unavailableSet = new Set(state.unavailable_roots || []);
   const rootPermissions = new Map((state.root_permissions || []).map(item => [item.path, item.access]));
   for (const folderPath of state.additional_roots || []) {
@@ -169,7 +187,7 @@ function render() {
       offline.textContent = text('rootOffline');
       actions.append(offline);
     } else {
-      const isLockedReadOnly = readOnlySet.has(folderPath);
+      const isLockedReadOnly = readOnlySet.has(pathKey(folderPath));
       const effectiveReadOnly = state.access !== 'edit' || isLockedReadOnly || rootPermissions.get(folderPath) === 'read';
       const modeBtn = document.createElement('button');
       modeBtn.className = 'root-mode-pill' + (effectiveReadOnly ? ' readonly' : '');
@@ -177,7 +195,7 @@ function render() {
       modeBtn.disabled = state.access !== 'edit' || (effectiveReadOnly && !isLockedReadOnly);
       modeBtn.onclick = () => perform('add-folder', async () => {
         const nextReadOnly = isLockedReadOnly
-          ? (state.read_only_roots || []).filter(item => item !== folderPath)
+          ? (state.read_only_roots || []).filter(item => pathKey(item) !== pathKey(folderPath))
           : [...(state.read_only_roots || []), folderPath];
         await api('settings', { readOnlyRoots: nextReadOnly });
         message(text('rootPermissionChanged'));
@@ -226,19 +244,25 @@ function render() {
     }
   }
   element('status-text').textContent = text(state.enabled ? 'enabled' : 'paused');
-  element('file-auto-start').checked = state.fileAutoStart === true;
-  element('tunnel-auto-start').checked = state.tunnel.autoStart === true;
-  element('allow-file-management').checked = state.allow_file_management === true;
-  element('allow-commands').checked = state.allow_commands === true;
-  element('enable-skills').checked = state.enableSkills === true;
-  element('enable-global-skills').checked = state.enableGlobalSkills === true;
-  element('enable-rules').checked = state.enableRules === true;
+  for (const [id, value] of Object.entries({
+    'start-on-login': state.startOnLogin, 'file-auto-start': state.fileAutoStart,
+    'tunnel-auto-start': state.tunnel.autoStart, 'allow-file-management': state.allow_file_management,
+    'allow-commands': state.allow_commands, 'enable-skills': state.enableSkills,
+    'enable-global-skills': state.enableGlobalSkills, 'enable-rules': state.enableRules
+  })) {
+    if (!busy.has(id)) element(id).checked = value === true;
+  }
+  if (!busy.has('tunnel-auto-start')) element('auto-start').checked = state.tunnel.autoStart === true;
+  element('start-on-login').disabled = !state.loginStartupAvailable;
+  element('start-on-login-hint').textContent = text(state.loginStartupAvailable ? 'startOnLoginHelp' : 'startOnLoginUnavailable');
+  document.querySelectorAll('[data-version]').forEach(node => { node.textContent = state.version ? 'v' + state.version : ''; });
   element('enabled-description').textContent = text(state.enabled ? 'enabledHelp' : 'pausedHelp');
   element('access-state').classList.toggle('enabled', state.enabled);
   element('toggle').lastElementChild.textContent = text(state.enabled ? 'pause' : 'enable');
   element('toggle').firstElementChild.firstElementChild.setAttribute('href', state.enabled ? '#i-pause' : '#i-play');
+  const failureDetail = state.tunnel.error ? errorText(state.tunnel.error, state.tunnel.errorCode) : '';
   element('home-tunnel-status').textContent = text(statusKey);
-  element('home-tunnel-detail').textContent = text(online ? 'tunnelOnlineHelp' : connecting ? 'tunnelConnectingHelp' : 'tunnelStoppedHelp');
+  element('home-tunnel-detail').textContent = connecting ? connectingDetail : failureDetail || text(online ? 'tunnelOnlineHelp' : 'tunnelStoppedHelp');
   element('home-tunnel-dot').classList.toggle('online', online); element('home-tunnel-dot').classList.toggle('pending', connecting);
   const lastTool = state.traffic.lastToolAt;
   element('home-tool-status').textContent = text(lastTool ? 'responded' : 'waiting');
@@ -247,17 +271,26 @@ function render() {
   element('tunnel-badge').textContent = text(statusKey); element('tunnel-badge').classList.toggle('online', online);
   element('nav-connection-dot').classList.toggle('online', online);
   const isCfQuick = state.tunnel.provider === 'cloudflared' && state.tunnel.cloudflareMode === 'quick';
-  element('connection-status').textContent = state.tunnel.error ? errorText(state.tunnel.error) : text(online ? 'tunnelOnlineHelp' : connecting ? 'tunnelConnectingHelp' : isCfQuick ? 'cloudflareQuickReady' : state.tunnel.configured ? 'configuredHelp' : 'notConfiguredHelp');
-  element('connection-status').classList.toggle('ready', online); element('connection-status').classList.toggle('error', !!state.tunnel.error);
-  element('tunnel-toggle').lastElementChild.textContent = text(online ? 'stopTunnel' : connecting ? 'cancelTunnel' : 'startTunnel');
+  element('connection-status').textContent = connecting ? connectingDetail : failureDetail
+    ? [state.tunnel.exhausted ? text('tunnelAttemptsExhausted', { max: state.tunnel.maxAttempts }) : '', failureDetail].filter(Boolean).join(' ')
+    : text(online ? 'tunnelOnlineHelp' : isCfQuick ? 'cloudflareQuickReady' : state.tunnel.configured ? 'configuredHelp' : 'notConfiguredHelp');
+  element('connection-status').classList.toggle('ready', online); element('connection-status').classList.toggle('error', !connecting && !!failureDetail);
+  const tunnelAction = text(online ? 'stopTunnel' : connecting ? 'cancelTunnel' : 'startTunnel');
+  element('tunnel-toggle').lastElementChild.textContent = tunnelAction;
+  element('home-tunnel-toggle').lastElementChild.textContent = tunnelAction;
+  element('home-tunnel-toggle').disabled = busy.has('tunnel-toggle') || busy.has('tunnel-save');
   element('copy-link').disabled = !online || !state.publicMcp;
   element('tunnel-save').disabled = connecting || online;
-  for (const id of ['tunnel-provider', 'cloudflare-mode', 'domain', 'authtoken', 'auto-start']) element(id).disabled = connecting || online;
+  for (const id of ['tunnel-provider', 'cloudflare-mode', 'domain', 'authtoken']) element(id).disabled = connecting || online;
+  element('auto-start').disabled = busy.has('tunnel-auto-start');
   element('credential-badge').textContent = text(state.tunnel.configured ? 'configured' : 'unconfigured');
   element('credential-badge').classList.toggle('online', state.tunnel.configured);
-  const displayBase = state.activePublicBase || state.publicBase || '';
+  const displayBase = state.oauthAvailable ? state.activePublicBase : '';
   element('public-url').textContent = state.publicMcp || text('notConfiguredHelp');
   element('connected-app-verification-url').textContent = displayBase ? displayBase + '/.well-known/google-connected-apps' : text('verificationDomainMissing');
+  element('copy-verification-url').disabled = !displayBase;
+  element('copy-registered-mcp').disabled = !state.registeredMcp;
+  element('oauth-generate').disabled = !state.oauthAvailable;
   element('connected-app-badge').textContent = text(state.connectedAppVerificationConfigured ? 'verificationConfigured' : 'verificationMissing');
   element('connected-app-badge').classList.toggle('online', state.connectedAppVerificationConfigured);
   element('connected-app-verification-status').textContent = text(state.connectedAppVerificationConfigured ? 'verificationStored' : 'verificationNotStored');
@@ -266,9 +299,9 @@ function render() {
   element('oauth-client-id-value').textContent = state.oauthClientId || text('oauthNotConfigured');
   element('oauth-token-endpoint-value').textContent = state.oauthTokenEndpoint || text('verificationDomainMissing');
   element('registered-mcp-value').textContent = state.registeredMcp || text('verificationDomainMissing');
-  element('oauth-status').textContent = text(state.oauthCredentialsConfigured ? 'oauthStored' : 'oauthNotStored');
+  element('oauth-status').textContent = text(isCfQuick ? 'oauthQuickHelp' : state.oauthCredentialsConfigured ? 'oauthStored' : 'oauthNotStored');
   element('oauth-required').checked = state.oauthRequired === true;
-  element('oauth-required').disabled = !state.oauthCredentialsConfigured;
+  element('oauth-required').disabled = !state.oauthRequired && (!state.oauthAvailable || !state.oauthCredentialsConfigured);
   element('request-count').textContent = state.traffic.requests.toLocaleString(language);
   element('response-size').textContent = state.traffic.responseBytes >= 1048576 ? (state.traffic.responseBytes / 1048576).toFixed(2) + ' MB' : (state.traffic.responseBytes / 1024).toFixed(1) + ' KB';
   element('last-request').textContent = state.traffic.lastRequestAt ? time(state.traffic.lastRequestAt) : text('none');
@@ -278,7 +311,6 @@ function render() {
     element('tunnel-provider').value = state.tunnel.provider || 'ngrok';
     element('cloudflare-mode').value = state.tunnel.cloudflareMode || 'quick';
     element('domain').value = state.publicBase || '';
-    element('auto-start').checked = state.tunnel.autoStart;
     formLoaded = true;
   }
   syncProviderForm();
@@ -288,23 +320,41 @@ function render() {
   renderHistory('history', activityFilter === 'failed' ? items.filter(item => !item.ok) : items);
   for (const id of busy) { const node = element(id); if (node) node.disabled = true; }
 }
-async function refresh() {
-  if (stopped || refreshing) return;
-  refreshing = true;
+function refresh(afterMutation = false) {
+  if (stopped) return Promise.resolve();
+  if (refreshInFlight) return afterMutation ? refreshInFlight.catch(() => {}).then(() => refresh()) : refreshInFlight;
+  refreshInFlight = loadState().finally(() => { refreshInFlight = null; });
+  return refreshInFlight;
+}
+async function loadState() {
   try {
-    state = await api('state'); element('offline-banner').hidden = true; render();
+    const latest = await api('state');
+    if (stopped) return;
+    state = latest;
+    for (const node of offlineControls) node.disabled = busy.has(node.id);
+    offlineControls.clear();
+    element('offline-banner').hidden = true; render();
     element('service-label').textContent = text('localOnline'); element('service-dot').style.background = '';
   } catch (error) {
+    if (stopped) return;
     element('offline-banner').hidden = false; element('offline-banner').textContent = text('offlineHelp');
     element('service-label').textContent = text('localOffline'); element('service-dot').style.background = '#c99c6a';
-    document.querySelectorAll('button,select,input').forEach(node => { node.disabled = true; }); throw error;
-  } finally { refreshing = false; }
+    for (const node of document.querySelectorAll(serviceControls)) {
+      if (!node.disabled || busy.has(node.id) || node.id === 'auto-start') offlineControls.add(node);
+      node.disabled = true;
+    }
+    throw error;
+  }
 }
 async function perform(id, action) {
   if (busy.has(id)) return;
   const node = element(id); busy.add(id); node.disabled = true; node.classList.add('busy');
-  try { await action(); } catch (error) { message(errorText(error.message)); }
-  finally { busy.delete(id); node.classList.remove('busy'); if (!stopped) { node.disabled = false; await refresh().catch(() => {}); render(); } }
+  try { await action(); } catch (error) { message(errorText(error.message, error.code)); }
+  finally {
+    if (!stopped) await refresh(true).catch(() => {});
+    busy.delete(id); node.classList.remove('busy');
+    if (!stopped && element('offline-banner').hidden) { node.disabled = false; render(); }
+  }
 }
 function confirmAction(title, description, label) {
   return new Promise(resolve => {
@@ -314,15 +364,29 @@ function confirmAction(title, description, label) {
     dialog.returnValue = ''; dialog.onclose = () => resolve(dialog.returnValue === 'confirm'); dialog.showModal();
   });
 }
-document.querySelectorAll('[data-page]').forEach(node => node.addEventListener('click', () => navigate(node.dataset.page)));
+document.querySelectorAll('[data-page]').forEach(node => node.addEventListener('click', event => { event.preventDefault(); navigate(node.dataset.page); }));
+element('sidebar-toggle').addEventListener('click', event => {
+  const collapsed = document.querySelector('.app-shell').classList.toggle('nav-collapsed');
+  event.currentTarget.setAttribute('aria-expanded', String(!collapsed));
+});
 document.querySelectorAll('[data-preferences]').forEach(node => node.addEventListener('click', () => element('preferences-dialog').showModal()));
 element('preferences-close').onclick = () => element('preferences-dialog').close();
 element('language').addEventListener('change', event => perform('language', async () => {
   await api('preferences', { language: event.target.value });
 }));
+element('start-on-login').addEventListener('change', event => perform('start-on-login', () => api('startup/windows', { enabled: event.target.checked })));
+for (const id of ['tunnel-auto-start', 'auto-start']) {
+  element(id).addEventListener('change', event => {
+    if (busy.has('tunnel-auto-start')) return;
+    const checked = event.target.checked;
+    element('tunnel-auto-start').checked = checked;
+    element('auto-start').checked = checked;
+    element('auto-start').disabled = true;
+    perform('tunnel-auto-start', () => api('preferences', { tunnelAutoStart: checked }));
+  });
+}
 for (const [id, key] of [
   ['file-auto-start', 'fileAutoStart'],
-  ['tunnel-auto-start', 'tunnelAutoStart'],
   ['allow-file-management', 'allowFileManagement'],
   ['allow-commands', 'allowCommands'],
   ['enable-skills', 'enableSkills'],
@@ -331,7 +395,6 @@ for (const [id, key] of [
 ]) {
   element(id).addEventListener('change', event => perform(id, async () => {
     await api('preferences', { [key]: event.target.checked });
-    if (key === 'tunnelAutoStart') element('auto-start').checked = event.target.checked;
   }));
 }
 document.querySelectorAll('[data-filter]').forEach(node => node.addEventListener('click', () => {
@@ -364,8 +427,7 @@ element('connection-form').addEventListener('submit', event => {
       provider: element('tunnel-provider').value,
       cloudflareMode: element('cloudflare-mode').value,
       domain: element('domain').value,
-      token: element('authtoken').value,
-      autoStart: element('auto-start').checked
+      token: element('authtoken').value
     });
     element('authtoken').value = '';
     formLoaded = false;
@@ -381,8 +443,8 @@ element('connected-app-form').addEventListener('submit', event => {
   });
 });
 element('copy-verification-url').onclick = () => perform('copy-verification-url', async () => {
-  if (!state.publicBase) return message(text('verificationDomainMissing'));
-  await navigator.clipboard.writeText(state.publicBase + '/.well-known/google-connected-apps');
+  if (!state.oauthAvailable) return message(text('verificationDomainMissing'));
+  await navigator.clipboard.writeText(state.activePublicBase + '/.well-known/google-connected-apps');
   message(text('verificationUrlCopied'));
 });
 element('oauth-generate').onclick = () => perform('oauth-generate', async () => {
@@ -413,10 +475,14 @@ for (const [buttonId, valueId, messageKey] of [
     if (value) { await navigator.clipboard.writeText(value); message(text(messageKey)); }
   });
 }
-element('tunnel-toggle').onclick = () => perform('tunnel-toggle', async () => {
+const toggleTunnel = () => perform('tunnel-toggle', async () => {
+  if (!state || busy.has('tunnel-save')) return;
+  element('home-tunnel-toggle').disabled = true;
   if (state.tunnel.status === 'stopped') await api('tunnel/start', {});
   else { await api('tunnel/stop', {}); formLoaded = false; message(text('disconnected')); }
 });
+element('tunnel-toggle').onclick = toggleTunnel;
+element('home-tunnel-toggle').onclick = toggleTunnel;
 element('rotate-key').onclick = () => perform('rotate-key', async () => {
   if (!await confirmAction(text('rotateTitle'), text('rotateDescription'), text('rotate'))) return;
   await api('connection/rotate-key', {}); formLoaded = false; message(text('keyChanged'));
@@ -425,12 +491,11 @@ function renderDiagnostics() {
   if (!diagnostics) return;
   const box = element('diagnostic-result'); box.replaceChildren();
   const title = document.createElement('h3'); title.textContent = text('diagnosticTitle'); box.append(title);
-  const providerName = state?.tunnel?.provider === 'cloudflared' ? 'cloudflared' : 'ngrok';
-  const english = ['Local MCP service', 'Workspace tools', 'Workspace access', `${providerName} client`, `${providerName} credentials`, 'HTTPS tunnel'];
-  for (const [index, item] of diagnostics.checks.entries()) {
+  for (const item of diagnostics.checks) {
     const row = document.createElement('div'), mark = document.createElement('span'), detail = document.createElement('span');
     row.className = 'diagnostic-check'; mark.textContent = item.ok ? '✓' : '○';
-    detail.textContent = language === 'en' ? english[index] + ' · ' + (item.ok ? 'OK' : 'Not ready') : item.label + ' · ' + item.detail;
+    const description = item.error ? errorText(item.error, item.code) : text(item.detailKey, item.variables);
+    detail.textContent = text(item.labelKey, item.variables) + ' · ' + description;
     row.append(mark, detail); box.append(row);
   }
   box.hidden = false;
@@ -443,10 +508,11 @@ element('shutdown').onclick = () => perform('shutdown', async () => {
   if (!await confirmAction(text('shutdownTitle'), text('shutdownDescription'), text('stop'))) return;
   await api('shutdown', {}); stopped = true; clearInterval(refreshTimer);
   element('service-label').textContent = text('localOffline'); element('offline-banner').hidden = false; element('offline-banner').textContent = text('stoppedHelp');
-  document.querySelectorAll('button,select,input').forEach(node => { node.disabled = true; }); message(text('stoppedHelp'));
+  document.querySelectorAll(serviceControls).forEach(node => { node.disabled = true; }); message(text('stoppedHelp'));
 });
 applyLanguage(); navigate(location.hash.slice(1));
+connectWindowControls();
 window.addEventListener('hashchange', () => navigate(location.hash.slice(1)));
-refresh().catch(error => message(errorText(error.message)));
+refresh().catch(error => message(errorText(error.message, error.code)));
 const refreshTimer = setInterval(() => { if (!document.hidden) refresh().catch(() => {}); }, 3000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh().catch(() => {}); });

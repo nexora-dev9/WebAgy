@@ -1,6 +1,6 @@
 {
   "name": "webagy",
-  "version": "1.0.0",
+  "version": "1.0.2",
   "private": true,
   "description": "WebAgy — Local folder-scoped MCP workspace, Skills engine and bilingual Windows bridge for Gemini Web",
   "type": "module",

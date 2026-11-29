@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { denied } from './errors.mjs';
 
 const MAX_SKILL_BYTES = 256 * 1024;
 const MAX_RULE_CHARS = 8000;
@@ -282,7 +283,7 @@ function resolveResourcePath(skillDir, resourcePath) {
 }
 
 export function readSkill(config = {}, args = {}, options = {}) {
-  if (config.enableSkills === false) throw new Error('本地 Skills 功能已关闭，请在偏好设置中启用。');
+  if (config.enableSkills === false) throw denied('SKILLS_DISABLED', '本地 Skills 功能已关闭，请在偏好设置中启用。');
   const name = typeof args.name === 'string' ? args.name.trim() : '';
   if (!name) throw new Error('请提供要读取的 skill 名称。');
   const skills = discoverSkills(config, options);

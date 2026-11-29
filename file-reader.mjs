@@ -3,6 +3,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { Worker } from 'node:worker_threads';
 import yauzl from 'yauzl';
+import { denied } from './errors.mjs';
 
 const DOCUMENTS = new Set(['.docx', '.pptx', '.xlsx', '.odt', '.odp', '.ods', '.odg', '.pdf', '.rtf', '.epub']);
 const IMAGES = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.tif', '.tiff', '.bmp', '.avif']);
@@ -14,7 +15,7 @@ const cache = new Map();
 export function assertTextWrite(target) {
   const extension = path.extname(target).toLowerCase();
   if (DOCUMENTS.has(extension) || IMAGES.has(extension) || ['.doc', '.xls', '.ppt', '.zip', '.npz', '.npy', '.mat', '.tpr', '.trr', '.xtc', '.edr', '.cpt', '.pkl', '.exe', '.dll', '.pyd', '.pyc'].includes(extension)) {
-    throw new Error('该格式仅提供读取；文本写入工具不能覆盖文档、图片或专业二进制文件。');
+    throw denied('READ_ONLY_FORMAT', '该格式仅提供读取；文本写入工具不能覆盖文档、图片或专业二进制文件。');
   }
 }
 

@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Threading;
 internal static class MockTunnel
 {
@@ -8,7 +9,15 @@ internal static class MockTunnel
         for (int i = 0; i < args.Length - 1; i++) if (args[i] == "--url") url = args[i + 1];
         if (!String.IsNullOrEmpty(Environment.GetEnvironmentVariable("HTTP_PROXY")) || !String.IsNullOrEmpty(Environment.GetEnvironmentVariable("HTTPS_PROXY")) || !String.IsNullOrEmpty(Environment.GetEnvironmentVariable("ALL_PROXY"))) return 8;
         Thread.Sleep(Int32.Parse(Environment.GetEnvironmentVariable("ARGON_MOCK_DELAY") ?? "30"));
-        if (Environment.GetEnvironmentVariable("ARGON_MOCK_ERROR") == "1")
+        var counter = Environment.GetEnvironmentVariable("ARGON_MOCK_COUNTER");
+        int attempt = 1;
+        if (!String.IsNullOrEmpty(counter))
+        {
+            if (File.Exists(counter)) attempt += Int32.Parse(File.ReadAllText(counter));
+            File.WriteAllText(counter, attempt.ToString());
+        }
+        int transientFailures = Int32.Parse(Environment.GetEnvironmentVariable("ARGON_MOCK_TRANSIENT_FAILURES") ?? "0");
+        if (Environment.GetEnvironmentVariable("ARGON_MOCK_ERROR") == "1" || attempt <= transientFailures)
         {
             Console.WriteLine("{\"lvl\":\"eror\",\"err\":\"ERR_NGROK_9010\"}"); return 7;
         }

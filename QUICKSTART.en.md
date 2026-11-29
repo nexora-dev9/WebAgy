@@ -1,14 +1,14 @@
-# Daily workflow · 1.0.0
+# WebAgy quick start
 
-[简体中文](使用说明.md) · [Full guide](README.md)
+[简体中文](docs/QUICKSTART.zh-CN.md) · [Full guide](README.md)
 
 1. For a new installation, open Start-WebAgy.cmd once to prepare the official tunnel client. Afterward use WebAgy.exe or a shortcut.
 2. Check the HTTPS status, choose a folder and permission, then enable file access.
-3. Start a fresh Chat or Task in the English Gemini website. Type @ and select WebAgy from the menu.
+3. Open a **Task** in Gemini Web. Type `@` and select **WebAgy**. Chat can also invoke the app on supported accounts. Task makes progress easier to follow for multi-step work.
 4. Describe what should be done in the current workspace. Review and approve the website's Allow card for writes.
 5. Check Activity and the actual files.
 
-Use **gear → Preferences** for language, tunnel/file autostart and separate file-management/command grants. Opening restores opted-in startup settings. Folder/access changes still pause immediately. Commands run as the current Windows user and can access other folders; they are not filesystem-sandboxed. Clean installs require explicit grants. Restarting refreshes the workspace ID, not the private URL. See [tool parameters and builds/tests](docs/AGENT_TOOLS.md).
+Use **Preferences** to choose a language, launch at Windows sign-in, connect the tunnel on startup or enable file access on startup. File management and PowerShell command access are separate options. Changing the folder or permission pauses access. Commands run as the current Windows user and can access other folders. [Tool parameters and builds/tests](docs/AGENT_TOOLS.md)
 
 For a new file, ask for one workspace lookup followed by a complete create-only write. If animation is required, explicitly request actual playback. See [usage and quality](docs/USAGE.md).
 

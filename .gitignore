@@ -1,6 +1,12 @@
 node_modules/
 .local/
 dist/
+/测试作品/
+/Test-Projects/
+runtime/
+/WebAgy.exe.config
+/WebAgy.exe
+/WebAgy.WorkspaceHost.exe
 .env
 .env.*
 *.log

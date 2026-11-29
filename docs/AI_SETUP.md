@@ -1,25 +1,15 @@
 # Have a coding agent set up WebAgy
 
-[简体中文](AI_SETUP.zh-CN.md)
+[简体中文](AI_SETUP.zh-CN.md) · [Project home](../README.md)
 
-WebAgy gives Gemini Chat and Task a Windows workspace through native MCP and your eligible website account. Its 12 tools include local file access, search, organization, Skills and separately authorized PowerShell builds. Commands use your Windows account's permissions. See [agent tools](AGENT_TOOLS.md).
+The [copyable installation prompt](../README.md#install-with-a-desktop-agent) is for a desktop agent with PowerShell, internet access and permission to use the chosen installation folder. It directs the agent to the latest public release.
 
-Give a coding assistant the repository URL after publication and the following brief. The assistant should read the current project documentation, not reuse someone else's runtime config.
+## What the agent should report after installation
 
-> Set up WebAgy on this Windows PC so my Gemini web conversation can operate only in a folder I choose. Use my existing eligible web account, not a paid model API. Read README, SETUP, SECURITY and NETWORKING first. Prepare and verify all local steps you can perform. Have me complete account sign-in and other actions that genuinely require me. Never print or publish account tokens, the full private MCP URL, browser state or real project contents. Preserve existing network settings unless I authorize a concrete change. Prove each connection layer separately, then have Gemini create a uniquely named test file in a disposable folder, approve its write and read it back. Report what passed and what remains unverified.
+1. Report the version installed, where it was extracted, the checksum result and whether the workbench opened. Back up an existing installation before upgrading and keep its private local state in place.
+2. In **Workspace**, ask the user to select a test folder and file access level. Enable the minimum access needed for the test. Command access is separate and runs PowerShell with the Windows account's permissions. [Tool reference](AGENT_TOOLS.md)
+3. In **Connection**, walk the user through starting an **ngrok** tunnel or a **Cloudflare** Quick or Named Tunnel. The user enters any account credentials directly in the workbench. Wait for **Online** and then copy the private HTTPS MCP URL. [Tunnel setup](NETWORKING.md)
+4. Open **Gemini → Connected Apps**, add a custom app named **WebAgy**, and verify its actions are available. Keep the private MCP URL out of chats, logs and public posts. [Custom app setup](SETUP.md#4-register-the-custom-app)
+5. Open a **Task** on Gemini Web, type `@`, select **WebAgy** and ask it to write and read back a small test file. If asked, have the user confirm the write. Report the file result and the matching **Activity** entry. Chat is also available on supported accounts and is convenient for a quick read. Task is the recommended starting point for multi-step file work.
 
-## Agent checklist
-
-- Confirm Windows prerequisites and that the account exposes custom Connected Apps.
-- Use a clean source or release package. Never copy a used installation's state.
-- Use Start-WebAgy.cmd for first client setup; validate the official client signature.
-- Let the human choose the folder and permission. Respect pause and changed workspace IDs.
-- Configure the user's own ngrok domain/token locally. Do not ask for secrets in chat.
-- For the legacy custom app, register the private MCP URL. For the no-prompt route, register the separate OAuth-protected endpoint shown in WebAgy's OAuth card.
-- Use the tested English Task path if ordinary Chat does not invoke tools.
-- Type @ and select the app; do not mix in old Insert instructions.
-- For the registered app, configure machine-to-machine OAuth and clear per-tool confirmation for the three write tools. Keep the legacy route until the new app is tested.
-- Verify actual file results, not a green indicator or a printed code block.
-- Keep different tunnel providers marked unverified until genuinely tested.
-
-The agent may automate authorized local installation and inspection. Account login, 2FA and provider acceptance may require the human. A browser login is not proof that a separate connector has switched accounts. Do not publish or change account bindings as an incidental setup step.
+Report the workbench, tunnel, app registration and actual file operation as separate checks. For steps that need a login, 2FA or a write confirmation, tell the user where to act and resume when they are done. Keep the user's network and existing connection settings unless they request a specific change.

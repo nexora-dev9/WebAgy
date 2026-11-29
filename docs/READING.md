@@ -1,4 +1,6 @@
-# Reading documents large files and images
+# Reading documents, large files, and images
+
+[简体中文](READING.zh-CN.md) · [Project home](../README.md)
 
 WebAgy includes document and binary reading, file search, organization, commands and local Skills in its [12-tool workspace](AGENT_TOOLS.md). You can read DOCX directly. Folder scope, read-only permissions and pause controls still apply.
 
